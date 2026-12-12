@@ -1,8 +1,13 @@
-services:
-  name: contoh nama process
-  description: "ini adalah deskripsi process"
-  process:
-    command: "/usr/bin/sh"
-    args: ["-g", "--verbose"] # contoh untuk argument process
-  restart:
-    policy: "" # on-falure | 
+version: 1
+
+service:
+  name: myapp       # Nama unik layanan.
+  enabled: true     # Status aktivasi layanan.
+process:
+  command: ./myapp  # Path executable yang akan dijalankan.
+  args: []          # Argumen yang diteruskan kepada executable.
+  working_directory: . # Direktori kerja proses.
+restart:
+  policy: on-failure  # Kebijakan restart: never, always, on-failure.
+  delay: 3s           # Interval sebelum proses dijalankan kembali.
+  max_retries: 5      # Jumlah maksimum percobaan restart.
