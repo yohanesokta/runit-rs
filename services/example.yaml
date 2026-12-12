@@ -1,0 +1,8 @@
+services:
+  name: contoh nama process
+  description: "ini adalah deskripsi process"
+  process:
+    command: "/usr/bin/sh"
+    args: ["-g", "--verbose"] # contoh untuk argument process
+  restart:
+    policy: "" # on-falure | 
