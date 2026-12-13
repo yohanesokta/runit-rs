@@ -5,6 +5,10 @@ use tokio::net::UnixListener;
 use tokio_stream::wrappers::UnixListenerStream;
 use tokio_stream::StreamExt;
 
+use crate::func::control::control_message;
+
+
+
 #[tokio::main]
 pub async fn unixsock() -> std::io::Result<()> {
     let socket_path = "/dev/shm/runitrs.sock";
@@ -26,7 +30,9 @@ pub async fn unixsock() -> std::io::Result<()> {
                                 let message = String::from_utf8_lossy(&buffer[..n]);
 
                                 println!("Received: {}", message);
-                                
+                                // todo:
+                                // control message harus check status dan fail dan response dengan benar!
+                                control_message(message.to_string()).expect("failed to call control the message");
                                 let response = r#"{"status":"success","message":"Command received"}"#;
                                 if let Err(e) = stream.write_all(response.as_bytes()).await {
                                     eprintln!("Write error: {}", e);

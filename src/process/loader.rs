@@ -1,36 +1,9 @@
-use serde::Deserialize;
 use std::fs;
 use walkdir::WalkDir;
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct Config {
-    pub version: u32,
-    pub service: ServiceConfig,
-    pub process: ProcessConfig,
-    pub restart: RestartConfig,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct ServiceConfig {
-    pub name: String,
-    pub enabled: bool,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct ProcessConfig {
-    pub command: String,
-    pub args: Vec<String>,
-    pub working_directory: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct RestartConfig {
-    pub policy: String,
-    pub delay: String,
-    pub max_retries: u32,
-}
+use crate::{global::PROCESS_DATA, r#struct::config::Config};
 
 pub fn load_service() -> Result<(), Box<dyn std::error::Error>> {
+    let mut _data = PROCESS_DATA.lock().unwrap();
     for entry in WalkDir::new("./services/")
         .into_iter()
         .filter_map(Result::ok)

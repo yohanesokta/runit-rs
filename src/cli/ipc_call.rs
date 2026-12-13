@@ -1,10 +1,6 @@
 use std::os::unix::net::UnixStream;
 use std::io::prelude::*;
-
-pub struct  SocketReturn {
-    pub status : bool,
-    pub message : String
-}
+use crate::r#struct::sock::SocketReturn;
 
 pub fn socket_ipc(data : &[u8]) -> Result<SocketReturn, Box<dyn std::error::Error>> {  
     let mut stream = UnixStream::connect("/dev/shm/runitrs.sock")?;

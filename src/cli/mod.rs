@@ -22,5 +22,7 @@ pub fn execute(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
     match command {
         Commands::Start { units } => handlers::start::execute(units),
         Commands::Stop { units } => handlers::stop::execute(units),
+        Commands::Status { units } => handlers::status::execute(units),
+
     }
 }
