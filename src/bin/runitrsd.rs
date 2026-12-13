@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::Path;
+use tokio::io::AsyncReadExt;
 use tokio::net::UnixListener;
 use tokio_stream::wrappers::UnixListenerStream;
 use tokio_stream::StreamExt;
@@ -12,11 +13,28 @@ async fn main() -> std::io::Result<()> {
     }
     let listener = UnixListener::bind(socket_path)?;
     let mut incoming = UnixListenerStream::new(listener);
+    println!("runitrs listing in unix socket: {}",socket_path);
     while let Some(stream_result) = incoming.next().await {
         match stream_result {
-            Ok(_stream) => {
+            Ok(mut stream) => {
                 tokio::spawn(async move {
-                    // todo: tangani koneksi di sini
+
+                    let mut buffer = [0u8; 4096];
+
+                    loop {
+                        match stream.read(&mut buffer).await {
+                            Ok(0) => break,
+                            Ok(n) => {
+                                let message = String::from_utf8_lossy(&buffer[..n]);
+                                println!("Received: {}", message);
+                            }
+                            Err(e) => {
+                                eprintln!("Read error: {}", e);
+                                break;
+                            }
+                        }
+                    }
+
                 });
             }
             Err(e) => eprintln!("Koneksi gagal: {}", e),
