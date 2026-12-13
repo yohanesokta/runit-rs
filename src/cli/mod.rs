@@ -1,4 +1,5 @@
 pub mod commands;
+pub mod ipc_call;
 pub mod handlers;
 
 use clap::Parser;
