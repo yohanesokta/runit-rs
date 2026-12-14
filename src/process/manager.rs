@@ -10,12 +10,8 @@ use std::time::{Duration, Instant};
 use crate::global::LOG_PATH;
 use crate::r#struct::config::Config;
 
-/// Jika proses hidup minimal selama ini, counter retry di-reset (seperti systemd).
 const STABLE_UPTIME: Duration = Duration::from_secs(10);
-/// Waktu tunggu setelah SIGTERM sebelum di-SIGKILL.
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
-
-// ---------------------------------------------------------------- errors
 
 #[derive(Debug)]
 pub enum ServiceError {
@@ -46,8 +42,6 @@ impl From<io::Error> for ServiceError {
 
 pub type Result<T> = std::result::Result<T, ServiceError>;
 
-// ------------------------------------------------------- restart policy
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RestartPolicy {
     No,
@@ -67,8 +61,6 @@ impl RestartPolicy {
         }
     }
 }
-
-/// Parse "500ms", "5s", "2m", "1h". Angka tanpa suffix dianggap detik.
 pub fn parse_duration(s: &str) -> Result<Duration> {
     let s = s.trim();
     let err = || ServiceError::InvalidConfig(format!("invalid duration '{s}'"));
@@ -88,8 +80,6 @@ pub fn parse_duration(s: &str) -> Result<Duration> {
     let n: u64 = num.trim().parse().map_err(|_| err())?;
     Ok(Duration::from_millis(n * mult_ms))
 }
-
-// ---------------------------------------------------------------- state
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ServiceState {
@@ -120,9 +110,6 @@ pub struct ServiceStatus {
     pub uptime: Option<Duration>,
     pub retries: u32,
 }
-
-// ------------------------------------------------------ process manager
-
 pub struct ProcessManager {
     config: Config,
     policy: RestartPolicy,
@@ -138,7 +125,6 @@ pub struct ProcessManager {
 }
 
 impl ProcessManager {
-    /// Validasi config (policy & delay) saat dibuat, bukan saat runtime.
     pub fn new(config: Config) -> Result<Self> {
         let policy = RestartPolicy::parse(&config.restart.policy)?;
         let delay = parse_duration(&config.restart.delay)?;
@@ -194,9 +180,7 @@ impl ProcessManager {
         }
     }
 
-    // ---------------------------------------------------------- control
 
-    /// systemctl start
     pub fn start(&mut self) -> Result<()> {
         if !self.config.service.enabled {
             return Err(ServiceError::Disabled(self.name().to_string()));
@@ -218,7 +202,6 @@ impl ProcessManager {
         }
     }
 
-    /// systemctl stop: SIGTERM dulu, kalau timeout baru SIGKILL.
     pub fn stop(&mut self) -> Result<Option<ExitStatus>> {
         self.stop_requested = true;
         self.restart_at = None;
@@ -233,23 +216,21 @@ impl ProcessManager {
         Ok(status)
     }
 
-    /// systemctl restart
     pub fn restart(&mut self) -> Result<()> {
         self.stop()?;
         self.start()
     }
 
-    // -------------------------------------------------------- supervisor
-
+    //  supervisor
     /// Panggil berkala (mis. tiap 200-500ms) dari event loop kamu.
     /// Mengecek apakah proses mati dan menerapkan restart policy
     /// tanpa memblokir (delay dijadwalkan lewat Instant).
+    
     pub fn tick(&mut self) -> Result<&ServiceState> {
         if self.stop_requested {
             return Ok(&self.state);
         }
 
-        // 1) Ada restart yang dijadwalkan?
         if let Some(at) = self.restart_at {
             if Instant::now() >= at {
                 self.restart_at = None;
@@ -261,7 +242,6 @@ impl ProcessManager {
             return Ok(&self.state);
         }
 
-        // 2) Cek proses yang sedang jalan
         let exited = match self.child.as_mut() {
             Some(c) => c.try_wait()?,
             None => return Ok(&self.state),
@@ -275,7 +255,6 @@ impl ProcessManager {
         Ok(&self.state)
     }
 
-    /// Versi blocking: jalan terus sampai service Stopped/Failed.
     pub fn supervise(&mut self, interval: Duration) -> Result<()> {
         loop {
             self.tick()?;
@@ -288,14 +267,12 @@ impl ProcessManager {
         }
     }
 
-    // --------------------------------------------------------- internals
 
     fn log_path(&self) -> PathBuf {
         self.log_dir.join(format!("{}/process_{}.log",LOG_PATH ,self.name()))
     }
 
     fn spawn_child(&mut self) -> Result<()> {
-        // append, supaya log tidak hilang saat restart
         let log = OpenOptions::new()
             .create(true)
             .append(true)
@@ -319,9 +296,7 @@ impl ProcessManager {
         Ok(())
     }
 
-    /// Dipanggil saat proses mati / gagal spawn. Putuskan restart atau tidak.
     fn handle_exit(&mut self, success: bool, reason: String) {
-        // proses yang stabil lama -> reset counter
         if let Some(t) = self.started_at {
             if t.elapsed() >= STABLE_UPTIME {
                 self.retries = 0;
@@ -344,7 +319,6 @@ impl ProcessManager {
             return;
         }
 
-        // max_retries == 0 berarti unlimited
         let max = self.config.restart.max_retries;
         if max > 0 && self.retries >= max {
             self.state = ServiceState::Failed(format!("{reason}; max retries ({max}) reached"));
@@ -364,7 +338,6 @@ impl ProcessManager {
 
         #[cfg(unix)]
         {
-            // SAFETY: kill() hanya mengirim signal ke pid child kita sendiri.
             unsafe {
                 libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
             }

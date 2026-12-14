@@ -34,14 +34,20 @@ pub async fn unixsock() -> std::io::Result<()> {
                                 let message = String::from_utf8_lossy(&buffer[..n]);
 
                                 let response = match control_message(message.to_string()) {
-                                    Ok(_) => {
-                                        r#"{"status":"success","message":"Command executed successfully"}"#
+                                    Ok(res) => {
+                                        json::object! {
+                                            status: res.status,
+                                            message: res.message
+                                        }.dump()
                                     }
 
                                     Err(e) => {
                                         eprintln!("Control error: {}", e);
 
-                                        r#"{"status":"error","message":"Command execution failed"}"#
+                                        json::object! {
+                                            status: false,
+                                            message: e.to_string()
+                                        }.dump()
                                     }
                                 };
 

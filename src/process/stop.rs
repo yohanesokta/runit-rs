@@ -1,16 +1,25 @@
-use crate::global::PROCESS_DATA;
+use crate::{global::PROCESS_DATA, r#struct::sock::SocketReturn};
 
-pub fn stop_process(processname: String) -> Result<(),Box<dyn std::error::Error>> {
+pub fn stop_process(processname: String) -> Result<SocketReturn, Box<dyn std::error::Error>> {
     let mut data = PROCESS_DATA.lock().unwrap();
     match data.get_mut(&processname) {
         Some(process) => {
             process.stop()?;
             data.remove(&processname);
-            println!("Process {} stopped and removed", processname);
+            let message = format!("Process {} stopped and removed", processname);
+            println!("{}", message);
+            Ok(SocketReturn {
+                status: true,
+                message,
+            })
         }
         None => {
-            println!("Process {} not found", processname);
+            let message = format!("Process {} not found", processname);
+            println!("{}", message);
+            Ok(SocketReturn {
+                status: false,
+                message,
+            })
         }
     }
-    Ok(())
 }

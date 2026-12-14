@@ -1,15 +1,24 @@
-use crate::{global::PROCESS_DATA};
+use crate::{global::PROCESS_DATA, r#struct::sock::SocketReturn};
 
-pub fn status(processname: String) -> Result<(),Box<dyn std::error::Error>> {
+pub fn status(processname: String) -> Result<SocketReturn, Box<dyn std::error::Error>> {
     let mut data = PROCESS_DATA.lock().unwrap();
     match data.get_mut(&processname) {
         Some(process) => {
             let status = process.status();
-            println!("Process {} status: {}", processname, status.state);
+            let message = format!("Process {} status: {}", processname, status.state);
+            println!("{}", message);
+            Ok(SocketReturn {
+                status: true,
+                message,
+            })
         }
         None => {
-            println!("Process {} not found", processname);
+            let message = format!("Process {} not found", processname);
+            println!("{}", message);
+            Ok(SocketReturn {
+                status: false,
+                message,
+            })
         }
     }
-    Ok(())
-} 
+}

@@ -1,6 +1,6 @@
-use crate::process::{start::start_with_name, status::status, stop::stop_process};
+use crate::{process::{start::start_with_name, status::status, stop::stop_process}, r#struct::sock::SocketReturn};
 
-pub fn control_message(message: String) -> Result<(), Box<dyn std::error::Error>> {
+pub fn control_message(message: String) -> Result<SocketReturn, Box<dyn std::error::Error>> {
     let message = json::parse(&message)?;
 
     let task = message["task"].as_str().unwrap_or("");
@@ -10,19 +10,16 @@ pub fn control_message(message: String) -> Result<(), Box<dyn std::error::Error>
     println!("Debug mode: task = {}, service = {}", task, service);
     
     match task {
-        "start" => {
-            start_with_name(service)?;
-        }
-        "status" => {
-            status(service)?;
-        }
-        "stop" => {
-            stop_process(service)?;
-        }
+        "start" => start_with_name(service),
+        "status" => status(service),
+        "stop" => stop_process(service),
         _ => {
-            println!("Unknown task: {}", task);
+            let msg = format!("Unknown task: {}", task);
+            println!("{}", msg);
+            Ok(SocketReturn {
+                status: false,
+                message: msg,
+            })
         }
     }
-
-    Ok(())
 }
