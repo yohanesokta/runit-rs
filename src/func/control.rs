@@ -1,4 +1,4 @@
-use crate::process::{start::start_with_name, status::status};
+use crate::process::{start::start_with_name, status::status, stop::stop_process};
 
 pub fn control_message(message: String) -> Result<(), Box<dyn std::error::Error>> {
     let message = json::parse(&message)?;
@@ -15,6 +15,9 @@ pub fn control_message(message: String) -> Result<(), Box<dyn std::error::Error>
         }
         "status" => {
             status(service)?;
+        }
+        "stop" => {
+            stop_process(service)?;
         }
         _ => {
             println!("Unknown task: {}", task);
