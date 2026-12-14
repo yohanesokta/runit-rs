@@ -11,11 +11,10 @@ pub fn execute(units: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             let result =  socket_ipc(data_string.as_bytes());
             match result {
                 Ok(response) => {
-                    println!("status : {}",response.status);
-                    println!("message : {}",response.message);
+                    println!("{}", response.message);
                 }
                 Err(error) => {
-                    println!("error : {}",error.to_string())
+                    eprintln!("\x1b[1;31merror:\x1b[0m {}", error);
                 }
             }
         }

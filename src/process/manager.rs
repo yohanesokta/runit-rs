@@ -155,6 +155,10 @@ impl ProcessManager {
         &self.config.service.name
     }
 
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
     pub fn id(&self) -> Option<u32> {
         self.child.as_ref().map(|c| c.id())
     }
@@ -268,7 +272,7 @@ impl ProcessManager {
     }
 
 
-    fn log_path(&self) -> PathBuf {
+    pub fn log_path(&self) -> PathBuf {
         self.log_dir.join(format!("{}/process_{}.log",LOG_PATH ,self.name()))
     }
 

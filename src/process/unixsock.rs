@@ -37,7 +37,8 @@ pub async fn unixsock() -> std::io::Result<()> {
                                     Ok(res) => {
                                         json::object! {
                                             status: res.status,
-                                            message: res.message
+                                            message: res.message,
+                                            log_path: res.log_path
                                         }.dump()
                                     }
 
@@ -46,7 +47,8 @@ pub async fn unixsock() -> std::io::Result<()> {
 
                                         json::object! {
                                             status: false,
-                                            message: e.to_string()
+                                            message: e.to_string(),
+                                            log_path: json::Null
                                         }.dump()
                                     }
                                 };

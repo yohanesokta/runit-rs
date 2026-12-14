@@ -4,5 +4,6 @@ pub struct UnixsockProtocol {
 }
 pub struct  SocketReturn {
     pub status : bool,
-    pub message : String
+    pub message : String,
+    pub log_path : Option<String>,
 }

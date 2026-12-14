@@ -1,4 +1,4 @@
-use crate::{process::{start::start_with_name, status::status, stop::stop_process}, r#struct::sock::SocketReturn};
+use crate::{process::{list::list_processes, start::start_with_name, status::status, stop::stop_process}, r#struct::sock::SocketReturn};
 
 pub fn control_message(message: String) -> Result<SocketReturn, Box<dyn std::error::Error>> {
     let message = json::parse(&message)?;
@@ -13,12 +13,14 @@ pub fn control_message(message: String) -> Result<SocketReturn, Box<dyn std::err
         "start" => start_with_name(service),
         "status" => status(service),
         "stop" => stop_process(service),
+        "list" => list_processes(),
         _ => {
             let msg = format!("Unknown task: {}", task);
             println!("{}", msg);
             Ok(SocketReturn {
                 status: false,
                 message: msg,
+                log_path: None,
             })
         }
     }

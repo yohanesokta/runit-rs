@@ -13,5 +13,7 @@ pub enum Commands {
     /// Check status service or more
     Status {
         units: Vec<String>,
-    }
+    },
+    /// List all services
+    List,
 }

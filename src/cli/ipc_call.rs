@@ -13,7 +13,8 @@ pub fn socket_ipc(data : &[u8]) -> Result<SocketReturn, Box<dyn std::error::Erro
     Ok(
         SocketReturn { 
             status: parsed["status"].as_bool().unwrap_or(false), 
-            message: parsed["message"].as_str().unwrap_or("").to_string()  
+            message: parsed["message"].as_str().unwrap_or("").to_string(),
+            log_path: parsed["log_path"].as_str().map(|s| s.to_string()),
         }
     )
 }
