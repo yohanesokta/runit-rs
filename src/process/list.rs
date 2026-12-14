@@ -1,6 +1,8 @@
+use std::collections::{BTreeSet, HashMap};
+
 use crate::{
     global::PROCESS_DATA,
-    process::{manager::ServiceState, status::format_uptime},
+    process::{loader::load_all_configs, manager::ServiceState, status::format_uptime},
     r#struct::sock::SocketReturn,
 };
 
@@ -24,10 +26,24 @@ fn truncate(s: &str, max_len: usize) -> String {
     }
 }
 
+fn format_cmd(command: &str, args: &[String]) -> String {
+    let raw = if args.is_empty() {
+        command.to_string()
+    } else {
+        format!("{} {}", command, args.join(" "))
+    };
+    truncate(&raw, 40)
+}
+
 pub fn list_processes() -> Result<SocketReturn, Box<dyn std::error::Error>> {
+    let yaml_configs: HashMap<String, _> = load_all_configs()
+        .into_iter()
+        .map(|c| (c.service.name.clone(), c))
+        .collect();
+
     let data = PROCESS_DATA.lock().unwrap();
-    let mut names: Vec<String> = data.keys().cloned().collect();
-    names.sort();
+    let mut names: BTreeSet<String> = data.keys().cloned().collect();
+    names.extend(yaml_configs.keys().cloned());
 
     let mut rows = Vec::with_capacity(names.len());
     for name in names {
@@ -49,28 +65,26 @@ pub fn list_processes() -> Result<SocketReturn, Box<dyn std::error::Error>> {
                 ServiceState::Inactive => ("inactive".to_string(), "\x1b[2m"),
                 ServiceState::Failed(why) => (truncate(&format!("failed ({why})"), 28), "\x1b[1;31m"),
             };
-            let status_colored = format!("{}{}\x1b[0m", color, status_plain);
-
-            let uptime = st
-                .uptime
-                .map(format_uptime)
-                .unwrap_or_else(|| "-".to_string());
-
-            let cmd_raw = if cfg.process.args.is_empty() {
-                cfg.process.command.clone()
-            } else {
-                format!("{} {}", cfg.process.command, cfg.process.args.join(" "))
-            };
-            let command = truncate(&cmd_raw, 40);
 
             rows.push(Row {
                 service: st.name,
                 pid,
+                status_colored: format!("{}{}\x1b[0m", color, status_plain),
                 status_plain,
-                status_colored,
-                uptime,
+                uptime: st.uptime.map(format_uptime).unwrap_or_else(|| "-".to_string()),
                 retries: st.retries.to_string(),
-                command,
+                command: format_cmd(&cfg.process.command, &cfg.process.args),
+            });
+        } else if let Some(cfg) = yaml_configs.get(&name) {
+            let status_plain = "inactive".to_string();
+            rows.push(Row {
+                service: cfg.service.name.clone(),
+                pid: "-".to_string(),
+                status_colored: format!("\x1b[2m{}\x1b[0m", status_plain),
+                status_plain,
+                uptime: "-".to_string(),
+                retries: "0".to_string(),
+                command: format_cmd(&cfg.process.command, &cfg.process.args),
             });
         }
     }

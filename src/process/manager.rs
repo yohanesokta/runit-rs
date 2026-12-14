@@ -186,9 +186,6 @@ impl ProcessManager {
 
 
     pub fn start(&mut self) -> Result<()> {
-        if !self.config.service.enabled {
-            return Err(ServiceError::Disabled(self.name().to_string()));
-        }
         if self.is_running() {
             return Err(ServiceError::AlreadyRunning(self.id().unwrap_or(0)));
         }
@@ -226,7 +223,7 @@ impl ProcessManager {
     }
 
     //  supervisor
-    /// Panggil berkala (mis. tiap 200-500ms) dari event loop kamu.
+    /// Panggil berkala (mis. tiap 200-500ms) dari event loop.
     /// Mengecek apakah proses mati dan menerapkan restart policy
     /// tanpa memblokir (delay dijadwalkan lewat Instant).
     
@@ -277,10 +274,14 @@ impl ProcessManager {
     }
 
     fn spawn_child(&mut self) -> Result<()> {
+        let log_path = self.log_path();
+        if let Some(parent) = log_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
         let log = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(self.log_path())?;
+            .open(&log_path)?;
 
         let p = &self.config.process;
         let mut cmd = Command::new(&p.command);
@@ -289,8 +290,30 @@ impl ProcessManager {
             .stdout(Stdio::from(log.try_clone()?))
             .stderr(Stdio::from(log));
 
+        for env_entry in &p.environment {
+            if let Some((key, val)) = env_entry.split_once('=') {
+                let key = key.trim();
+                if !key.is_empty() {
+                    cmd.env(key, val);
+                }
+            }
+        }
+
         if !p.working_directory.trim().is_empty() {
             cmd.current_dir(&p.working_directory);
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            unsafe {
+                cmd.pre_exec(|| {
+                    if libc::setpgid(0, 0) == -1 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
         }
 
         let child = cmd.spawn()?;
@@ -342,8 +365,9 @@ impl ProcessManager {
 
         #[cfg(unix)]
         {
+            let pid = child.id() as libc::pid_t;
             unsafe {
-                libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
+                libc::kill(-pid, libc::SIGTERM);
             }
             let deadline = Instant::now() + STOP_TIMEOUT;
             while Instant::now() < deadline {
@@ -351,6 +375,9 @@ impl ProcessManager {
                     return Ok(status);
                 }
                 sleep(Duration::from_millis(50));
+            }
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
             }
         }
 

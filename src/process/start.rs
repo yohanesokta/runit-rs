@@ -33,7 +33,7 @@ pub fn start_with_name(processname: String) -> Result<SocketReturn, Box<dyn std:
     };
 
     let message = format!(
-        "\x1b[1;32m●\x1b[0m \x1b[1m{}.service\x1b[0m\n     Status: \x1b[1;32mstarted\x1b[0m\n        PID: {}\n        Log: {}",
+        "\x1b[1;32m●\x1b[0m \x1b[1m{}.yaml\x1b[0m\n     Status: \x1b[1;32mstarted\x1b[0m\n        PID: {}\n        Log: {}",
         processname, pid_str, log_path_str
     );
 

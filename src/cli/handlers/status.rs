@@ -41,6 +41,9 @@ pub fn execute(units: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                             Ok(_) => {
                                 println!("\n\x1b[2m  (log empty)\x1b[0m");
                             }
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                                println!("\n\x1b[2m  (no logs yet)\x1b[0m");
+                            }
                             Err(e) => {
                                 println!("\n\x1b[31m  (failed to read log {}: {})\x1b[0m", log_path, e);
                             }

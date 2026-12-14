@@ -13,14 +13,19 @@ pub struct Config {
 #[derive(Debug, Clone, Deserialize)]
 pub struct ServiceConfig {
     pub name: String,
-    pub enabled: bool,
+    #[serde(default)]
+    pub startup: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ProcessConfig {
     pub command: String,
+    #[serde(default)]
     pub args: Vec<String>,
+    #[serde(default)]
     pub working_directory: String,
+    #[serde(default)]
+    pub environment: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

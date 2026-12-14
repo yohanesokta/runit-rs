@@ -2,11 +2,12 @@ version: 1
 
 service:
   name: myapp       # Nama unik layanan.
-  enabled: true     # Status aktivasi layanan.
+  startup: true     # Jalankan layanan otomatis saat runitrsd dimulai.
 process:
   command: ./myapp  # Path executable yang akan dijalankan.
   args: []          # Argumen yang diteruskan kepada executable.
   working_directory: . # Direktori kerja proses.
+  environment: []   # Environment variable (contoh: ["KEY=VALUE"]).
 restart:
   policy: on-failure  # Kebijakan restart: never, always, on-failure.
   delay: 3s           # Interval sebelum proses dijalankan kembali.
