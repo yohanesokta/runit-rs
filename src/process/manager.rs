@@ -7,6 +7,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use crate::global::LOG_PATH;
 use crate::r#struct::config::Config;
 
 /// Jika proses hidup minimal selama ini, counter retry di-reset (seperti systemd).
@@ -290,7 +291,7 @@ impl ProcessManager {
     // --------------------------------------------------------- internals
 
     fn log_path(&self) -> PathBuf {
-        self.log_dir.join(format!("process_{}.log", self.name()))
+        self.log_dir.join(format!("{}/process_{}.log",LOG_PATH ,self.name()))
     }
 
     fn spawn_child(&mut self) -> Result<()> {

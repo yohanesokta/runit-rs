@@ -1,11 +1,16 @@
-use crate::{global::PROCESS_DATA, process::manager::ProcessManager, r#struct::config::Config};
+use std::{fs, path::Path};
+use crate::{global::{PROCESS_DATA, SERVICE_PATH}, process::manager::ProcessManager, r#struct::config::{Config}};
 
 pub fn start_with_name(processname: String) -> Result<(),Box<dyn std::error::Error>> {
-    // let mut data = PROCESS_DATA.lock().unwrap();
-    // if !data.contains_key(&processname) {
-    //     // let process = ProcessManager::spawn("ping",&["8.8.8.8"],&processname)?;
-    //     data.insert(processname.to_string(), process);
-    // }
+    let config_path = format!("{}/{}.yaml", SERVICE_PATH, processname);
+    let config_is_exist : bool = Path::new(&config_path).exists();
+    if !config_is_exist {
+        println!("Config file not found: {}", config_path);
+        return Err(Box::new(std::io::Error::new(std::io::ErrorKind::NotFound, "Config file not found")));
+    }
+    let read_config = fs::read_to_string(&config_path)?;
+    let process_data: Config = serde_yaml::from_str(&read_config)?;
+    start_yaml(process_data)?;
     Ok(())
 }
 

@@ -1,4 +1,4 @@
-use crate::process::{start::start, status::status};
+use crate::process::{start::start_with_name, status::status};
 
 pub fn control_message(message: String) -> Result<(), Box<dyn std::error::Error>> {
     let message = json::parse(&message)?;
@@ -11,7 +11,7 @@ pub fn control_message(message: String) -> Result<(), Box<dyn std::error::Error>
     
     match task {
         "start" => {
-            start(service)?;
+            start_with_name(service)?;
         }
         "status" => {
             status(service)?;
