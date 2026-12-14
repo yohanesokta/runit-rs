@@ -6,9 +6,9 @@ pub fn control_message(message: String) -> Result<(), Box<dyn std::error::Error>
     let task = message["task"].as_str().unwrap_or("");
     let service = message["service"].as_str().unwrap_or("").to_string();
 
-    println!("Task: {}", task);
-    println!("Service: {}", service);
-
+    #[cfg(debug_assertions)]
+    println!("Debug mode: task = {}, service = {}", task, service);
+    
     match task {
         "start" => {
             start(service)?;

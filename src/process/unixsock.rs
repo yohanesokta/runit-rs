@@ -28,8 +28,6 @@ pub async fn unixsock() -> std::io::Result<()> {
                             Ok(0) => break,
                             Ok(n) => {
                                 let message = String::from_utf8_lossy(&buffer[..n]);
-
-                                println!("Received: {}", message);
                                 // todo:
                                 // control message harus check status dan fail dan response dengan benar!
                                 control_message(message.to_string()).expect("failed to call control the message");
