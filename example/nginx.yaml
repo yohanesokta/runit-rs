@@ -1,0 +1,14 @@
+version: 1
+
+service:
+  name: nginx
+  startup: true
+process:
+  command: nginx
+  args: ["-g", "daemon off;"]
+  working_directory: .
+  environment: []
+restart:
+  policy: on-failure
+  delay: 3s
+  max_retries: 5

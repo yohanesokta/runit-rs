@@ -6,19 +6,18 @@ use tokio_stream::wrappers::UnixListenerStream;
 use tokio_stream::StreamExt;
 
 use crate::func::control::control_message;
+use crate::global::SOCKET_PATH;
 
 #[tokio::main]
 pub async fn unixsock() -> std::io::Result<()> {
-    let socket_path = "/dev/shm/runitrs.sock";
-
-    if Path::new(socket_path).exists() {
-        fs::remove_file(socket_path)?;
+    if Path::new(SOCKET_PATH).exists() {
+        fs::remove_file(SOCKET_PATH)?;
     }
 
-    let listener = UnixListener::bind(socket_path)?;
+    let listener = UnixListener::bind(SOCKET_PATH)?;
     let mut incoming = UnixListenerStream::new(listener);
 
-    println!("runitrs listening on unix socket: {}", socket_path);
+    println!("runitrs listening on unix socket: {}", SOCKET_PATH);
 
     while let Some(stream_result) = incoming.next().await {
         match stream_result {
