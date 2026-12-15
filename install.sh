@@ -113,6 +113,68 @@ echo "Menginstall binary ke /bin/..."
 install -m 0750 -o root -g "${GROUP_NAME}" "${BIN_SRC}/runitrs" /bin/runitrs
 install -m 0750 -o root -g "${GROUP_NAME}" "${BIN_SRC}/runitrsd" /bin/runitrsd
 
+echo "Menginstall script helper ke /bin/..."
+cat <<'EOF' > /bin/runitrsd-start
+#!/usr/bin/sh
+set -eu
+
+if pgrep -x runitrsd >/dev/null 2>&1; then
+    echo "runitrsd sudah berjalan."
+    exit 0
+fi
+
+mkdir -p /var/log/runitrs
+setsid /bin/runitrsd >> /var/log/runitrs/runit-rs.log 2>&1 < /dev/null &
+echo "runitrsd dijalankan (log: /var/log/runitrs/runit-rs.log)."
+EOF
+
+cat <<'EOF' > /bin/runitrs-update
+#!/usr/bin/sh
+set -eu
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "Error: jalankan sebagai root (contoh: sudo runitrs-update)" >&2
+    exit 1
+fi
+
+if ! command -v curl >/dev/null 2>&1; then
+    echo "Error: 'curl' dibutuhkan untuk update." >&2
+    exit 1
+fi
+
+echo "Mengunduh dan menjalankan installer terbaru..."
+curl -fsSL https://raw.githubusercontent.com/yohanesokta/runit-rs/main/install.sh | bash
+
+if pgrep -x runitrsd >/dev/null 2>&1; then
+    echo "Catatan: runitrsd masih berjalan dengan versi lama. Restart runitrsd agar memakai binary terbaru."
+fi
+EOF
+
+cat <<'EOF' > /bin/runitrs-uninstall
+#!/usr/bin/sh
+set -eu
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "Error: jalankan sebagai root (contoh: sudo runitrs-uninstall)" >&2
+    exit 1
+fi
+
+if pgrep -x runitrsd >/dev/null 2>&1; then
+    echo "Menghentikan runitrsd..."
+    pkill -x runitrsd || true
+fi
+
+rm -f /dev/shm/runitrs.sock
+rm -f /bin/runitrs /bin/runitrsd /bin/runitrsd-start /bin/runitrs-update /bin/runitrs-uninstall
+rm -rf /var/log/runitrs
+
+echo "runitrs berhasil di-uninstall."
+echo "Service file di /etc/runitrs/services tetap dipertahankan."
+EOF
+
+chown root:"${GROUP_NAME}" /bin/runitrsd-start /bin/runitrs-update /bin/runitrs-uninstall
+chmod 0750 /bin/runitrsd-start /bin/runitrs-update /bin/runitrs-uninstall
+
 echo "Membuat direktori konfigurasi dan log (non-debug paths)..."
 mkdir -p /etc/runitrs/services
 chown -R root:"${GROUP_NAME}" /etc/runitrs
@@ -124,9 +186,10 @@ chmod 0750 /var/log/runitrs
 
 echo "Instalasi selesai:"
 echo "  Binary  : /bin/runitrs, /bin/runitrsd (owner root:${GROUP_NAME}, mode 0750)"
+echo "  Scripts : /bin/runitrsd-start, /bin/runitrs-update, /bin/runitrs-uninstall"
 echo "  Services: /etc/runitrs/services"
 echo "  Logs    : /var/log/runitrs"
-echo "  Socket  : /dev/shm/runitrs.sock (dibuat otomatis oleh runitrsd)"
+echo "  Socket  : /dev/shm/runitrs.sock"
 echo ""
 echo "Tambahkan user ke group '${GROUP_NAME}' jika ingin menjalankan tanpa root:"
 echo "  sudo usermod -aG ${GROUP_NAME} <username>"
