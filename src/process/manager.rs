@@ -256,6 +256,19 @@ impl ProcessManager {
         Ok(&self.state)
     }
 
+    #[cfg(unix)]
+    pub fn handle_reaped_status(&mut self, raw_status: i32) {
+        use std::os::unix::process::ExitStatusExt;
+        self.child = None;
+        if self.stop_requested {
+            self.started_at = None;
+            self.state = ServiceState::Stopped;
+            return;
+        }
+        let status = ExitStatus::from_raw(raw_status);
+        self.handle_exit(status.success(), format!("exited with {status}"));
+    }
+
     pub fn supervise(&mut self, interval: Duration) -> Result<()> {
         loop {
             self.tick()?;

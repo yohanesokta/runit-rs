@@ -10,6 +10,10 @@ pub enum Commands {
     Stop {
         units: Vec<String>,
     },
+    /// Restart one service or more
+    Restart {
+        units: Vec<String>,
+    },
     /// Check status service or more
     Status {
         units: Vec<String>,
