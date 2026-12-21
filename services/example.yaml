@@ -3,6 +3,9 @@ version: 1
 service:
   name: myapp       # Nama unik layanan.
   startup: true     # Jalankan layanan otomatis saat runitrsd dimulai.
+  after:            # Jalankan setelah service yang di butuhkan di mulai
+    - myapp2
+    - myapp3
 process:
   command: ./myapp  # Path executable yang akan dijalankan.
   args: []          # Argumen yang diteruskan kepada executable.

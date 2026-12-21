@@ -39,15 +39,42 @@ pub fn load_config_by_name(name: &str) -> Option<Config> {
         .find(|c| c.service.name == name)
 }
 
+use std::collections::HashSet;
+
 pub fn load_service() -> Result<(), Box<dyn std::error::Error>> {
     let mut data = PROCESS_DATA.lock().unwrap();
-    for config in load_all_configs() {
-        if config.service.startup && !data.contains_key(&config.service.name) {
+    let mut pending = load_all_configs();
+    let mut failed = HashSet::new();
+
+    while !pending.is_empty() {
+        let (ready, waiting): (Vec<_>, Vec<_>) = pending.into_iter().partition(|c| {
+            c.service
+                .after
+                .iter()
+                .all(|a| data.contains_key(a) && !failed.contains(a))
+        });
+
+        if ready.is_empty() {
+            for c in &waiting {
+                eprintln!(
+                    "Cannot start '{}', unmet dependencies in: {:?}",
+                    c.service.name, c.service.after
+                );
+            }
+            break;
+        }
+
+        pending = waiting;
+
+        for config in ready {
             let name = config.service.name.clone();
+            println!("\n############ \nStarting : {}", name);
+
             match ProcessManager::new(config) {
                 Ok(mut process) => {
                     if let Err(e) = process.start() {
                         eprintln!("Failed to start startup service '{}': {}", name, e);
+                        failed.insert(name.clone());
                     } else {
                         println!("Started startup service: {}", name);
                     }

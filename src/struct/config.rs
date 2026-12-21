@@ -15,6 +15,8 @@ pub struct ServiceConfig {
     pub name: String,
     #[serde(default)]
     pub startup: bool,
+    pub after: Vec<String>,
+
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -34,4 +36,5 @@ pub struct RestartConfig {
     pub delay: String,
     pub max_retries: u32,
 }
+
 

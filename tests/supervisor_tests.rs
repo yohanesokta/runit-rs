@@ -6,6 +6,7 @@ static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 use clap::Parser;
 use runit_rs::cli::{Cli, Commands};
+use runit_rs::cli::Commands::List;
 use runit_rs::global::PROCESS_DATA;
 use runit_rs::process::manager::{ProcessManager, ServiceState};
 use runit_rs::process::unixsock::supervise_and_reap;
@@ -17,6 +18,7 @@ fn make_config(name: &str, cmd: &str, args: Vec<&str>, policy: &str, delay: &str
         service: ServiceConfig {
             name: name.to_string(),
             startup: false,
+            after: Vec::new(),
         },
         process: ProcessConfig {
             command: cmd.to_string(),
