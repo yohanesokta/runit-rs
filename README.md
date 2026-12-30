@@ -21,7 +21,7 @@ Membangun sesuatu yang sudah ada mungkin terdengar sia-sia, tetapi terkadang pro
 
 ## Sekerinsot
 
-![runitrs Preview](https://github.com/user-attachments/assets/3155f9c2-342c-4b5f-844b-738727b00f33)
+![runitrs Preview](https://github.com/user-attachments/assets/d7154259-7395-4d02-8175-6d09467c315d)
 
 ## CLI Commands
 
