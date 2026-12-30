@@ -1183,11 +1183,22 @@ fn apply_rlimits(limits: &LimitsConfig) -> io::Result<()> {
 
 #[cfg(unix)]
 fn set_single_rlimit(resource: libc::__rlimit_resource_t, value: &LimitValue) -> io::Result<()> {
-    let (soft, hard) = match value {
+    let (mut soft, mut hard) = match value {
         LimitValue::Infinity => (libc::RLIM_INFINITY, libc::RLIM_INFINITY),
         LimitValue::Value(v) => (*v as libc::rlim_t, *v as libc::rlim_t),
         LimitValue::SoftHard { soft, hard } => (*soft as libc::rlim_t, *hard as libc::rlim_t),
     };
+    // On Linux, RLIMIT_NOFILE cannot be set to RLIM_INFINITY (kernel returns EPERM even as root);
+    // cap to /proc/sys/fs/nr_open (typically 1048576), matching systemd behavior.
+    if resource == libc::RLIMIT_NOFILE && (soft == libc::RLIM_INFINITY || hard == libc::RLIM_INFINITY) {
+        let nr_open: libc::rlim_t = 1_048_576;
+        if soft == libc::RLIM_INFINITY {
+            soft = nr_open;
+        }
+        if hard == libc::RLIM_INFINITY {
+            hard = nr_open;
+        }
+    }
     let desired = libc::rlimit {
         rlim_cur: soft,
         rlim_max: hard,
