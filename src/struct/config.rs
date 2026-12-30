@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 // implementasi struct untuk yaml serialize dari services
 
@@ -28,6 +28,35 @@ pub struct ProcessConfig {
     pub working_directory: String,
     #[serde(default)]
     pub environment: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_string_or_int")]
+    pub user: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_string_or_int")]
+    pub group: Option<String>,
+}
+
+fn deserialize_opt_string_or_int<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum StringOrInt {
+        Str(String),
+        Int(u64),
+    }
+
+    match Option::<StringOrInt>::deserialize(deserializer)? {
+        None => Ok(None),
+        Some(StringOrInt::Str(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(trimmed.to_string()))
+            }
+        }
+        Some(StringOrInt::Int(n)) => Ok(Some(n.to_string())),
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

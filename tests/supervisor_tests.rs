@@ -6,9 +6,9 @@ static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 use clap::Parser;
 use runit_rs::cli::{Cli, Commands};
-use runit_rs::cli::Commands::List;
-use runit_rs::global::PROCESS_DATA;
-use runit_rs::process::manager::{ProcessManager, ServiceState};
+use runit_rs::global::{service_dirs, PROCESS_DATA};
+use runit_rs::process::loader::{load_all_config_entries, load_config_entry_by_name};
+use runit_rs::process::manager::{ProcessManager, ServiceError, ServiceState};
 use runit_rs::process::unixsock::supervise_and_reap;
 use runit_rs::r#struct::config::{Config, ProcessConfig, RestartConfig, ServiceConfig};
 
@@ -25,6 +25,8 @@ fn make_config(name: &str, cmd: &str, args: Vec<&str>, policy: &str, delay: &str
             args: args.into_iter().map(String::from).collect(),
             working_directory: String::new(),
             environment: Vec::new(),
+            user: None,
+            group: None,
         },
         restart: RestartConfig {
             policy: policy.to_string(),
@@ -167,4 +169,164 @@ fn test_cli_parses_restart_subcommand() {
         Commands::Restart { units } => assert_eq!(units, vec!["nginx", "redis"]),
         _ => panic!("expected Commands::Restart"),
     }
+}
+
+#[test]
+fn test_config_user_group_optional_and_flexible() {
+    let legacy_yaml = r#"
+version: 1
+service:
+  name: legacy
+  startup: false
+  after: []
+process:
+  command: /bin/true
+restart:
+  policy: no
+  delay: 1s
+  max_retries: 0
+"#;
+    let legacy: Config = serde_yaml::from_str(legacy_yaml).unwrap();
+    assert_eq!(legacy.process.user, None);
+    assert_eq!(legacy.process.group, None);
+
+    let userspace_yaml = r#"
+version: 1
+service:
+  name: userspace
+  startup: false
+  after: []
+process:
+  command: /bin/true
+  user: 1000
+  group: www-data
+restart:
+  policy: no
+  delay: 1s
+  max_retries: 0
+"#;
+    let userspace: Config = serde_yaml::from_str(userspace_yaml).unwrap();
+    assert_eq!(userspace.process.user.as_deref(), Some("1000"));
+    assert_eq!(userspace.process.group.as_deref(), Some("www-data"));
+}
+
+#[test]
+fn test_spawn_with_current_and_invalid_user_group() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let tmp = std::env::temp_dir().join("runit_rs_test_userspace");
+
+    // Current numeric uid/gid should succeed without root
+    let mut cfg_ok = make_config("uid_ok", "sh", vec!["-c", "exit 0"], "no", "50ms", 0);
+    let uid = unsafe { libc::getuid() };
+    let gid = unsafe { libc::getgid() };
+    cfg_ok.process.user = Some(uid.to_string());
+    cfg_ok.process.group = Some(gid.to_string());
+
+    let mut pm_ok = ProcessManager::new(cfg_ok).unwrap().with_log_dir(&tmp);
+    pm_ok.start().unwrap();
+    assert!(matches!(pm_ok.state(), ServiceState::Running { .. }));
+    pm_ok.stop().unwrap();
+
+    // Nonexistent user should fail with InvalidConfig
+    let mut cfg_bad_user = make_config("bad_user", "sh", vec!["-c", "exit 0"], "no", "50ms", 0);
+    cfg_bad_user.process.user = Some("definitely_nonexistent_user_xyz_123".to_string());
+    let mut pm_bad_user = ProcessManager::new(cfg_bad_user).unwrap().with_log_dir(&tmp);
+    let err = pm_bad_user.start().unwrap_err();
+    assert!(matches!(err, ServiceError::InvalidConfig(_)), "got {err:?}");
+
+    // Nonexistent group should fail with InvalidConfig
+    let mut cfg_bad_group = make_config("bad_group", "sh", vec!["-c", "exit 0"], "no", "50ms", 0);
+    cfg_bad_group.process.group = Some("definitely_nonexistent_group_xyz_123".to_string());
+    let mut pm_bad_group = ProcessManager::new(cfg_bad_group).unwrap().with_log_dir(&tmp);
+    let err = pm_bad_group.start().unwrap_err();
+    assert!(matches!(err, ServiceError::InvalidConfig(_)), "got {err:?}");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn test_alternative_service_dirs_and_subfolders() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let base = std::env::temp_dir().join("runit_rs_test_alt_dirs");
+    let _ = std::fs::remove_dir_all(&base);
+    let dir1 = base.join("dir1");
+    let dir1_sub = dir1.join("web");
+    let dir2 = base.join("dir2");
+    let dir2_sub = dir2.join("db/nested");
+
+    std::fs::create_dir_all(&dir1_sub).unwrap();
+    std::fs::create_dir_all(&dir2_sub).unwrap();
+
+    let yaml_a = r#"
+version: 1
+service:
+  name: svc_a
+  startup: false
+  after: []
+process:
+  command: /bin/true
+restart:
+  policy: no
+  delay: 1s
+  max_retries: 0
+"#;
+    let yaml_b = r#"
+version: 1
+service:
+  name: svc_b
+  startup: false
+  after: []
+process:
+  command: /bin/true
+restart:
+  policy: no
+  delay: 1s
+  max_retries: 0
+"#;
+    let yaml_a_dup = r#"
+version: 1
+service:
+  name: svc_a
+  startup: false
+  after: []
+process:
+  command: /bin/false
+restart:
+  policy: no
+  delay: 1s
+  max_retries: 0
+"#;
+
+    let path_a = dir1_sub.join("nginx.yaml");
+    let path_b = dir2_sub.join("postgres.yml");
+    let path_a_dup = dir2.join("dup_a.yaml");
+    std::fs::write(&path_a, yaml_a).unwrap();
+    std::fs::write(&path_b, yaml_b).unwrap();
+    std::fs::write(&path_a_dup, yaml_a_dup).unwrap();
+
+    let env_val = std::env::join_paths([&dir1, &dir2]).unwrap();
+    unsafe {
+        std::env::set_var("RUNITRS_SERVICE_DIRS", &env_val);
+    }
+
+    let dirs = service_dirs();
+    assert_eq!(dirs, vec![dir1.clone(), dir2.clone()]);
+
+    let entries = load_all_config_entries();
+    assert_eq!(entries.len(), 2);
+
+    let found_a = load_config_entry_by_name("svc_a").expect("svc_a by service name");
+    assert_eq!(found_a.path, path_a);
+    assert_eq!(found_a.config.process.command, "/bin/true");
+
+    let found_a_rel = load_config_entry_by_name("web/nginx").expect("svc_a by relative subpath");
+    assert_eq!(found_a_rel.config.service.name, "svc_a");
+
+    let found_b = load_config_entry_by_name("svc_b").expect("svc_b in nested dir2");
+    assert_eq!(found_b.path, path_b);
+
+    unsafe {
+        std::env::remove_var("RUNITRS_SERVICE_DIRS");
+    }
+    let _ = std::fs::remove_dir_all(&base);
 }

@@ -11,6 +11,8 @@ process:
   args: []          # Argumen yang diteruskan kepada executable.
   working_directory: . # Direktori kerja proses.
   environment: []   # Environment variable (contoh: ["KEY=VALUE"]).
+  # user: www-data  # (Opsional) User atau UID yang menjalankan proses.
+  # group: www-data # (Opsional) Group atau GID yang menjalankan proses.
 restart:
   policy: on-failure  # Kebijakan restart: never, always, on-failure.
   delay: 3s           # Interval sebelum proses dijalankan kembali.

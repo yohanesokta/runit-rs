@@ -31,9 +31,52 @@ The main executable is `runitrs`.
 |---|---|
 | `runitrs start <units...>` | Start one or more services. |
 | `runitrs stop <units...>` | Stop one or more services. |
+| `runitrs restart <units...>` | Restart one or more services. |
 | `runitrs status <units...>` | Check the status of one or more services. |
 | `runitrs list` | List all available services. |
 | `runitrs --help` | Display available commands and options. |
+
+## Service Configuration (`service.yaml`)
+
+Service definitions use `.yaml` or `.yml` files. Fields `user` and `group` under `process` are optional (for backwards compatibility) and accept either a username/group name or a numeric UID/GID:
+
+```yaml
+version: 1
+
+service:
+  name: myapp
+  startup: true
+  after: []
+
+process:
+  command: ./myapp
+  args: []
+  working_directory: .
+  environment: []
+  user: www-data   # optional (username or UID)
+  group: www-data  # optional (group name or GID)
+
+restart:
+  policy: on-failure
+  delay: 3s
+  max_retries: 5
+```
+
+If `user` is specified without `group`, the process uses that user's primary group.
+
+## Service Directories & Subfolders
+
+`runitrsd` recursively scans service directories (including subfolders and symlinks) for `.yaml`/`.yml` files (excluding `example.yaml`). Services can be referenced by `service.name` or relative subpath (e.g., `web/nginx`).
+
+You can override the search directories with the colon-separated `RUNITRS_SERVICE_DIRS` environment variable:
+
+```bash
+RUNITRS_SERVICE_DIRS=/etc/runitrs/services:/opt/my-services runitrsd
+```
+
+Default search directories when `RUNITRS_SERVICE_DIRS` is not set:
+- **Debug builds:** `./services`, `./services.d`
+- **Release builds:** `/etc/runitrs/services`, `/etc/runitrs/services.d`, `/usr/local/etc/runitrs/services`, and `$XDG_CONFIG_HOME/runitrs/services` (or `$HOME/.config/runitrs/services`)
 
 
 ## Disclaimer

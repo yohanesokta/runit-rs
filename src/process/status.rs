@@ -1,11 +1,11 @@
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::{
     global::{LOG_PATH, PROCESS_DATA, SERVICE_PATH},
-    process::{loader::load_config_by_name, manager::ServiceState},
+    process::{loader::load_config_entry_by_name, manager::ServiceState},
     r#struct::{config::Config, sock::SocketReturn},
 };
 
@@ -39,6 +39,7 @@ fn resolve_log_path(raw: PathBuf) -> String {
 fn build_status_message(
     name: &str,
     cfg: &Config,
+    config_path: Option<&Path>,
     state: &ServiceState,
     pid: Option<u32>,
     uptime: Option<Duration>,
@@ -73,7 +74,9 @@ fn build_status_message(
     } else {
         "\x1b[2mmanual\x1b[0m"
     };
-    let service_file = format!("{}/{}.yaml", SERVICE_PATH, name);
+    let service_file = config_path
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| format!("{}/{}.yaml", SERVICE_PATH, name));
 
     let active_line = match uptime {
         Some(u) => format!("{} \x1b[2m(uptime: {})\x1b[0m", state_colored, format_uptime(u)),
@@ -107,6 +110,14 @@ fn build_status_message(
         lines.push(format!("    WorkDir: {}", cfg.process.working_directory));
     }
 
+    if let Some(user) = &cfg.process.user {
+        lines.push(format!("       User: {}", user));
+    }
+
+    if let Some(group) = &cfg.process.group {
+        lines.push(format!("      Group: {}", group));
+    }
+
     if !cfg.process.environment.is_empty() {
         lines.push(format!("        Env: {}", cfg.process.environment.join(", ")));
     }
@@ -123,9 +134,12 @@ pub fn status(processname: String) -> Result<SocketReturn, Box<dyn std::error::E
         let cfg = process.config();
         let resolved_log_path = resolve_log_path(process.log_path());
 
+        let cfg_path = process.config_path().cloned();
+
         let (is_active, message) = build_status_message(
             &st.name,
             cfg,
+            cfg_path.as_deref(),
             &st.state,
             st.pid,
             st.uptime,
@@ -142,13 +156,15 @@ pub fn status(processname: String) -> Result<SocketReturn, Box<dyn std::error::E
     }
     drop(data);
 
-    if let Some(cfg) = load_config_by_name(&processname) {
+    if let Some(entry) = load_config_entry_by_name(&processname) {
+        let cfg = &entry.config;
         let raw_log_path = PathBuf::from(format!("{}/process_{}.log", LOG_PATH, cfg.service.name));
         let resolved_log_path = resolve_log_path(raw_log_path);
         let state = ServiceState::Inactive;
         let (is_active, message) = build_status_message(
             &cfg.service.name,
-            &cfg,
+            cfg,
+            Some(entry.path.as_path()),
             &state,
             None,
             None,

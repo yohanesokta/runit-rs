@@ -113,6 +113,7 @@ pub struct ServiceStatus {
 }
 pub struct ProcessManager {
     config: Config,
+    config_path: Option<PathBuf>,
     policy: RestartPolicy,
     delay: Duration,
     log_dir: PathBuf,
@@ -135,6 +136,7 @@ impl ProcessManager {
 
         Ok(Self {
             config,
+            config_path: None,
             policy,
             delay,
             log_dir: PathBuf::from("."),
@@ -150,6 +152,15 @@ impl ProcessManager {
     pub fn with_log_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.log_dir = dir.into();
         self
+    }
+
+    pub fn with_config_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.config_path = Some(path.into());
+        self
+    }
+
+    pub fn config_path(&self) -> Option<&PathBuf> {
+        self.config_path.as_ref()
     }
 
     pub fn name(&self) -> &str {
@@ -320,6 +331,13 @@ impl ProcessManager {
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
+            let creds = resolve_credentials(p.user.as_deref(), p.group.as_deref())?;
+            if let Some(gid) = creds.gid {
+                cmd.gid(gid);
+            }
+            if let Some(uid) = creds.uid {
+                cmd.uid(uid);
+            }
             unsafe {
                 cmd.pre_exec(|| {
                     if libc::setpgid(0, 0) == -1 {
@@ -397,5 +415,162 @@ impl ProcessManager {
 
         child.kill()?;
         child.wait()
+    }
+}
+
+#[cfg(unix)]
+struct ResolvedCredentials {
+    uid: Option<u32>,
+    gid: Option<u32>,
+}
+
+#[cfg(unix)]
+fn resolve_credentials(user: Option<&str>, group: Option<&str>) -> Result<ResolvedCredentials> {
+    let user = user.map(str::trim).filter(|s| !s.is_empty());
+    let group = group.map(str::trim).filter(|s| !s.is_empty());
+
+    let (uid, user_primary_gid) = match user {
+        Some(u) => {
+            if let Ok(parsed_uid) = u.parse::<u32>() {
+                let primary_gid = lookup_passwd_by_uid(parsed_uid);
+                (Some(parsed_uid), primary_gid)
+            } else {
+                let (uid, gid) = lookup_passwd_by_name(u)?;
+                (Some(uid), Some(gid))
+            }
+        }
+        None => (None, None),
+    };
+
+    let gid = match group {
+        Some(g) => {
+            if let Ok(parsed_gid) = g.parse::<u32>() {
+                Some(parsed_gid)
+            } else {
+                Some(lookup_group_by_name(g)?)
+            }
+        }
+        None => user_primary_gid,
+    };
+
+    Ok(ResolvedCredentials { uid, gid })
+}
+
+#[cfg(unix)]
+fn lookup_passwd_by_name(name: &str) -> Result<(u32, u32)> {
+    use std::ffi::CString;
+    let c_name = CString::new(name).map_err(|_| {
+        ServiceError::InvalidConfig(format!("invalid user name '{name}'"))
+    })?;
+
+    let mut buf_size = 1024usize;
+    loop {
+        let mut buf = vec![0i8; buf_size];
+        let mut pwd = std::mem::MaybeUninit::<libc::passwd>::uninit();
+        let mut res: *mut libc::passwd = std::ptr::null_mut();
+
+        let rc = unsafe {
+            libc::getpwnam_r(
+                c_name.as_ptr(),
+                pwd.as_mut_ptr(),
+                buf.as_mut_ptr() as *mut libc::c_char,
+                buf.len(),
+                &mut res,
+            )
+        };
+
+        if rc == libc::ERANGE && buf_size < 65536 {
+            buf_size *= 2;
+            continue;
+        }
+        if rc != 0 && res.is_null() {
+            return Err(ServiceError::InvalidConfig(format!(
+                "failed to lookup user '{name}': {}",
+                io::Error::from_raw_os_error(rc)
+            )));
+        }
+        if res.is_null() {
+            return Err(ServiceError::InvalidConfig(format!(
+                "unknown user '{name}'"
+            )));
+        }
+
+        let pwd = unsafe { pwd.assume_init() };
+        return Ok((pwd.pw_uid, pwd.pw_gid));
+    }
+}
+
+#[cfg(unix)]
+fn lookup_passwd_by_uid(uid: u32) -> Option<u32> {
+    let mut buf_size = 1024usize;
+    loop {
+        let mut buf = vec![0i8; buf_size];
+        let mut pwd = std::mem::MaybeUninit::<libc::passwd>::uninit();
+        let mut res: *mut libc::passwd = std::ptr::null_mut();
+
+        let rc = unsafe {
+            libc::getpwuid_r(
+                uid,
+                pwd.as_mut_ptr(),
+                buf.as_mut_ptr() as *mut libc::c_char,
+                buf.len(),
+                &mut res,
+            )
+        };
+
+        if rc == libc::ERANGE && buf_size < 65536 {
+            buf_size *= 2;
+            continue;
+        }
+        if rc != 0 || res.is_null() {
+            return None;
+        }
+
+        let pwd = unsafe { pwd.assume_init() };
+        return Some(pwd.pw_gid);
+    }
+}
+
+#[cfg(unix)]
+fn lookup_group_by_name(name: &str) -> Result<u32> {
+    use std::ffi::CString;
+    let c_name = CString::new(name).map_err(|_| {
+        ServiceError::InvalidConfig(format!("invalid group name '{name}'"))
+    })?;
+
+    let mut buf_size = 1024usize;
+    loop {
+        let mut buf = vec![0i8; buf_size];
+        let mut grp = std::mem::MaybeUninit::<libc::group>::uninit();
+        let mut res: *mut libc::group = std::ptr::null_mut();
+
+        let rc = unsafe {
+            libc::getgrnam_r(
+                c_name.as_ptr(),
+                grp.as_mut_ptr(),
+                buf.as_mut_ptr() as *mut libc::c_char,
+                buf.len(),
+                &mut res,
+            )
+        };
+
+        if rc == libc::ERANGE && buf_size < 65536 {
+            buf_size *= 2;
+            continue;
+        }
+        if rc != 0 && res.is_null() {
+            return Err(ServiceError::InvalidConfig(format!(
+                "failed to lookup group '{name}': {}",
+                io::Error::from_raw_os_error(rc)
+            )));
+        }
+        if res.is_null() {
+            return Err(ServiceError::InvalidConfig(format!(
+                "unknown group '{name}'"
+            )));
+        }
+
+        let grp = unsafe { grp.assume_init() };
+        return Ok(grp.gr_gid);
     }
 }

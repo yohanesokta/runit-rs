@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
 
 use crate::process::manager::ProcessManager;
@@ -20,3 +21,46 @@ pub const LOG_PATH: &str = "./log";
 pub const LOG_PATH: &str = "/var/log/runitrs";
 
 pub const SOCKET_PATH: &str = "/dev/shm/runitrs.sock";
+
+/// Returns the ordered list of directories searched for service YAML files.
+///
+/// If `RUNITRS_SERVICE_DIRS` is set (colon-separated on Unix), those directories
+/// are used. Otherwise, the primary `SERVICE_PATH` and alternative directories
+/// are returned.
+pub fn service_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+
+    if let Some(env_dirs) = std::env::var_os("RUNITRS_SERVICE_DIRS") {
+        if !env_dirs.is_empty() {
+            for p in std::env::split_paths(&env_dirs) {
+                if !p.as_os_str().is_empty() {
+                    dirs.push(p);
+                }
+            }
+        }
+    }
+
+    if dirs.is_empty() {
+        dirs.push(PathBuf::from(SERVICE_PATH));
+
+        #[cfg(debug_assertions)]
+        {
+            dirs.push(PathBuf::from("./services.d"));
+        }
+
+        #[cfg(not(debug_assertions))]
+        {
+            dirs.push(PathBuf::from("/etc/runitrs/services.d"));
+            dirs.push(PathBuf::from("/usr/local/etc/runitrs/services"));
+            if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+                dirs.push(PathBuf::from(xdg).join("runitrs/services"));
+            } else if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+                dirs.push(PathBuf::from(home).join(".config/runitrs/services"));
+            }
+        }
+    }
+
+    let mut seen = HashSet::new();
+    dirs.retain(|d| seen.insert(d.clone()));
+    dirs
+}

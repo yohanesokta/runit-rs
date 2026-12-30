@@ -1,17 +1,23 @@
-use std::{fs, path::Path};
-use crate::{global::{PROCESS_DATA, SERVICE_PATH}, process::manager::ProcessManager, r#struct::{config::Config, sock::SocketReturn}};
+use std::{fs, path::PathBuf};
+use crate::{
+    global::{service_dirs, PROCESS_DATA},
+    process::{loader::load_config_entry_by_name, manager::ProcessManager},
+    r#struct::{config::Config, sock::SocketReturn},
+};
 
 pub fn start_with_name(processname: String) -> Result<SocketReturn, Box<dyn std::error::Error>> {
-    let config_path = format!("{}/{}.yaml", SERVICE_PATH, processname);
-    let config_is_exist : bool = Path::new(&config_path).exists();
-    if !config_is_exist {
-        println!("Config file not found: {}", config_path);
-        return Err(Box::new(std::io::Error::new(std::io::ErrorKind::NotFound, format!("Config file not found: {}", config_path))));
-    }
-    let read_config = fs::read_to_string(&config_path)?;
-    let process_data: Config = serde_yaml::from_str(&read_config)?;
-    let process_name = process_data.service.name.clone();
-    start_yaml(process_data)?;
+    let entry = load_config_entry_by_name(&processname).ok_or_else(|| {
+        let msg = format!(
+            "Config file for '{}' not found in {:?}",
+            processname,
+            service_dirs()
+        );
+        println!("{}", msg);
+        std::io::Error::new(std::io::ErrorKind::NotFound, msg)
+    })?;
+
+    let process_name = entry.config.service.name.clone();
+    start_yaml_with_path(entry.config, Some(entry.path))?;
 
     let (pid_str, log_path_str) = {
         let data = PROCESS_DATA.lock().unwrap();
@@ -34,7 +40,7 @@ pub fn start_with_name(processname: String) -> Result<SocketReturn, Box<dyn std:
 
     let message = format!(
         "\x1b[1;32m●\x1b[0m \x1b[1m{}.yaml\x1b[0m\n     Status: \x1b[1;32mstarted\x1b[0m\n        PID: {}\n        Log: {}",
-        processname, pid_str, log_path_str
+        process_name, pid_str, log_path_str
     );
 
     Ok(SocketReturn {
@@ -44,13 +50,23 @@ pub fn start_with_name(processname: String) -> Result<SocketReturn, Box<dyn std:
     })
 }
 
-pub fn start_yaml(process_data: Config ) -> Result<(),Box<dyn std::error::Error>> {
+pub fn start_yaml(process_data: Config) -> Result<(), Box<dyn std::error::Error>> {
+    start_yaml_with_path(process_data, None)
+}
+
+pub fn start_yaml_with_path(
+    process_data: Config,
+    config_path: Option<PathBuf>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut data = PROCESS_DATA.lock().unwrap();
     let process_name = process_data.service.name.to_string();
     if !data.contains_key(&process_name) {
         let mut process = ProcessManager::new(process_data)?;
+        if let Some(path) = config_path {
+            process = process.with_config_path(path);
+        }
         process.start()?;
-        data.insert(process_name, process);    
+        data.insert(process_name, process);
     }
     Ok(())
 }
