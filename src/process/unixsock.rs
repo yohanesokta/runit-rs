@@ -8,7 +8,7 @@ use tokio_stream::wrappers::UnixListenerStream;
 use tokio_stream::StreamExt;
 
 use crate::func::control::control_message;
-use crate::global::{PROCESS_DATA, SOCKET_PATH};
+use crate::global::{PROCESS_DATA, socket_path};
 
 const SUPERVISOR_TICK_INTERVAL: Duration = Duration::from_millis(250);
 
@@ -75,11 +75,12 @@ async fn shutdown_all_services() {
 
 #[tokio::main]
 pub async fn unixsock() -> std::io::Result<()> {
-    if Path::new(SOCKET_PATH).exists() {
-        fs::remove_file(SOCKET_PATH)?;
+    let sock_path = socket_path();
+    if Path::new(&sock_path).exists() {
+        fs::remove_file(&sock_path)?;
     }
 
-    let listener = UnixListener::bind(SOCKET_PATH)?;
+    let listener = UnixListener::bind(&sock_path)?;
     let mut incoming = UnixListenerStream::new(listener);
 
     let mut sigterm = signal(SignalKind::terminate())?;
@@ -90,7 +91,7 @@ pub async fn unixsock() -> std::io::Result<()> {
     let mut supervisor_interval = tokio::time::interval(SUPERVISOR_TICK_INTERVAL);
     supervisor_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-    println!("[\x1b[1;32mOK\x1b[0m]   runitrsd listening on {}", SOCKET_PATH);
+    println!("[\x1b[1;32mOK\x1b[0m]   runitrsd listening on {}", sock_path);
 
     loop {
         #[cfg(target_os = "linux")]
@@ -178,9 +179,9 @@ pub async fn unixsock() -> std::io::Result<()> {
 
     shutdown_all_services().await;
 
-    if Path::new(SOCKET_PATH).exists() {
-        if let Err(e) = fs::remove_file(SOCKET_PATH) {
-            eprintln!("Failed to remove socket {}: {}", SOCKET_PATH, e);
+    if Path::new(&sock_path).exists() {
+        if let Err(e) = fs::remove_file(&sock_path) {
+            eprintln!("Failed to remove socket {}: {}", sock_path, e);
         }
     }
 

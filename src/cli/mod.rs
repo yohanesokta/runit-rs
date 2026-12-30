@@ -12,7 +12,6 @@ pub use commands::Commands;
     version = "1.0",
     about = "Like runit/systemd tapi bukan soal dia",
 )]
-
 pub struct Cli {
     #[command(subcommand)]
     pub command: Commands,
@@ -23,8 +22,8 @@ pub fn execute(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
         Commands::Start { units } => handlers::start::execute(units),
         Commands::Stop { units } => handlers::stop::execute(units),
         Commands::Restart { units } => handlers::restart::execute(units),
+        Commands::Reload { units } => handlers::reload::execute(units),
         Commands::Status { units } => handlers::status::execute(units),
         Commands::List => handlers::list::execute(),
-
     }
 }

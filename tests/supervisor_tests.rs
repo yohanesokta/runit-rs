@@ -1,34 +1,63 @@
+use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
 use std::thread::sleep;
+use std::time::{Duration, Instant};
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 use clap::Parser;
 use runit_rs::cli::handlers::list::truncate_ansi_line;
 use runit_rs::cli::{Cli, Commands};
-use runit_rs::global::{service_dirs, PROCESS_DATA};
+use runit_rs::global::{PROCESS_DATA, service_dirs};
 use runit_rs::process::list::list_processes;
-use runit_rs::process::loader::{load_all_config_entries, load_config_entry_by_name};
-use runit_rs::process::manager::{ProcessManager, ServiceError, ServiceState};
+use runit_rs::process::loader::{load_all_config_entries, load_config_entry_by_name, load_service};
+use runit_rs::process::manager::{
+    ProcessManager, ServiceError, ServiceState, lookup_supplementary_groups,
+};
+use runit_rs::process::reload::reload_process;
+use runit_rs::process::start::start_with_name;
 use runit_rs::process::unixsock::supervise_and_reap;
-use runit_rs::r#struct::config::{Config, ProcessConfig, RestartConfig, ServiceConfig};
+use runit_rs::r#struct::config::{
+    Config, ExecCommand, LimitValue, LimitsConfig, ProcessConfig, ReadinessConfig, RestartConfig,
+    RuntimeDirectoryConfig, ServiceConfig, ServiceType,
+};
 
-fn make_config(name: &str, cmd: &str, args: Vec<&str>, policy: &str, delay: &str, max_retries: u32) -> Config {
+fn make_config(
+    name: &str,
+    cmd: &str,
+    args: Vec<&str>,
+    policy: &str,
+    delay: &str,
+    max_retries: u32,
+) -> Config {
     Config {
         version: 1,
         service: ServiceConfig {
             name: name.to_string(),
             startup: false,
+            service_type: ServiceType::Simple,
             after: Vec::new(),
+            requires: Vec::new(),
+            pid_file: None,
+            remain_after_exit: None,
+            readiness: None,
         },
         process: ProcessConfig {
             command: cmd.to_string(),
             args: args.into_iter().map(String::from).collect(),
             working_directory: String::new(),
             environment: Vec::new(),
+            environment_file: Vec::new(),
             user: None,
             group: None,
+            runtime_directory: Vec::new(),
+            limits: None,
+            exec_start_pre: Vec::new(),
+            exec_start_post: Vec::new(),
+            exec_stop: None,
+            exec_reload: None,
+            stop_timeout: None,
         },
         restart: RestartConfig {
             policy: policy.to_string(),
@@ -49,23 +78,22 @@ fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) -> bool {
     pred()
 }
 
+fn clear_process_data() {
+    let mut data = PROCESS_DATA.lock().unwrap();
+    for (_, mut pm) in data.drain() {
+        let _ = pm.stop();
+    }
+}
+
 #[test]
 fn test_on_failure_restart_policy_and_max_retries() {
     let _guard = TEST_LOCK.lock().unwrap();
     let tmp = std::env::temp_dir().join("runit_rs_test_on_failure");
-    let cfg = make_config(
-        "fail_svc",
-        "sh",
-        vec!["-c", "exit 1"],
-        "on-failure",
-        "80ms",
-        2,
-    );
+    let cfg = make_config("fail_svc", "sh", vec!["-c", "exit 1"], "on-failure", "80ms", 2);
     let mut pm = ProcessManager::new(cfg).unwrap().with_log_dir(&tmp);
     pm.start().unwrap();
     assert!(matches!(pm.state(), ServiceState::Running { .. }));
 
-    // Wait until it fails after 2 retries -> Failed
     let reached_failed = wait_until(Duration::from_secs(3), || {
         pm.tick().unwrap();
         matches!(pm.state(), ServiceState::Failed(_))
@@ -82,14 +110,7 @@ fn test_on_failure_restart_policy_and_max_retries() {
 fn test_always_restart_policy_on_zero_exit() {
     let _guard = TEST_LOCK.lock().unwrap();
     let tmp = std::env::temp_dir().join("runit_rs_test_always");
-    let cfg = make_config(
-        "always_svc",
-        "sh",
-        vec!["-c", "exit 0"],
-        "always",
-        "50ms",
-        1,
-    );
+    let cfg = make_config("always_svc", "sh", vec!["-c", "exit 0"], "always", "50ms", 1);
     let mut pm = ProcessManager::new(cfg).unwrap().with_log_dir(&tmp);
     pm.start().unwrap();
 
@@ -97,7 +118,11 @@ fn test_always_restart_policy_on_zero_exit() {
         pm.tick().unwrap();
         matches!(pm.state(), ServiceState::Failed(_))
     });
-    assert!(reached_failed, "expected Failed state after 1 retry, got {:?}", pm.state());
+    assert!(
+        reached_failed,
+        "expected Failed state after 1 retry, got {:?}",
+        pm.state()
+    );
     assert_eq!(pm.status().retries, 1);
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -106,14 +131,7 @@ fn test_always_restart_policy_on_zero_exit() {
 fn test_process_manager_restart_replaces_pid() {
     let _guard = TEST_LOCK.lock().unwrap();
     let tmp = std::env::temp_dir().join("runit_rs_test_restart");
-    let cfg = make_config(
-        "sleep_svc",
-        "sleep",
-        vec!["30"],
-        "no",
-        "100ms",
-        0,
-    );
+    let cfg = make_config("sleep_svc", "sleep", vec!["30"], "no", "100ms", 0);
     let mut pm = ProcessManager::new(cfg).unwrap().with_log_dir(&tmp);
     pm.start().unwrap();
     let pid1 = pm.id().expect("expected pid1");
@@ -131,6 +149,7 @@ fn test_process_manager_restart_replaces_pid() {
 #[test]
 fn test_supervise_and_reap_updates_managed_service() {
     let _guard = TEST_LOCK.lock().unwrap();
+    clear_process_data();
     let tmp = std::env::temp_dir().join("runit_rs_test_supervise");
     let cfg = make_config(
         "supervise_svc",
@@ -157,19 +176,22 @@ fn test_supervise_and_reap_updates_managed_service() {
     });
     assert!(reached_failed, "supervise_and_reap did not drive service to Failed");
 
-    let mut data = PROCESS_DATA.lock().unwrap();
-    if let Some(mut pm) = data.remove("supervise_svc") {
-        let _ = pm.stop();
-    }
+    clear_process_data();
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[test]
-fn test_cli_parses_restart_subcommand() {
+fn test_cli_parses_restart_and_reload_subcommands() {
     let cli = Cli::try_parse_from(["runitrs", "restart", "nginx", "redis"]).unwrap();
     match cli.command {
         Commands::Restart { units } => assert_eq!(units, vec!["nginx", "redis"]),
         _ => panic!("expected Commands::Restart"),
+    }
+
+    let cli_reload = Cli::try_parse_from(["runitrs", "reload", "nginx"]).unwrap();
+    match cli_reload.command {
+        Commands::Reload { units } => assert_eq!(units, vec!["nginx"]),
+        _ => panic!("expected Commands::Reload"),
     }
 }
 
@@ -191,6 +213,7 @@ restart:
     let legacy: Config = serde_yaml::from_str(legacy_yaml).unwrap();
     assert_eq!(legacy.process.user, None);
     assert_eq!(legacy.process.group, None);
+    assert_eq!(legacy.service.service_type, ServiceType::Simple);
 
     let userspace_yaml = r#"
 version: 1
@@ -217,7 +240,6 @@ fn test_spawn_with_current_and_invalid_user_group() {
     let _guard = TEST_LOCK.lock().unwrap();
     let tmp = std::env::temp_dir().join("runit_rs_test_userspace");
 
-    // Current numeric uid/gid should succeed without root
     let mut cfg_ok = make_config("uid_ok", "sh", vec!["-c", "exit 0"], "no", "50ms", 0);
     let uid = unsafe { libc::getuid() };
     let gid = unsafe { libc::getgid() };
@@ -229,14 +251,12 @@ fn test_spawn_with_current_and_invalid_user_group() {
     assert!(matches!(pm_ok.state(), ServiceState::Running { .. }));
     pm_ok.stop().unwrap();
 
-    // Nonexistent user should fail with InvalidConfig
     let mut cfg_bad_user = make_config("bad_user", "sh", vec!["-c", "exit 0"], "no", "50ms", 0);
     cfg_bad_user.process.user = Some("definitely_nonexistent_user_xyz_123".to_string());
     let mut pm_bad_user = ProcessManager::new(cfg_bad_user).unwrap().with_log_dir(&tmp);
     let err = pm_bad_user.start().unwrap_err();
     assert!(matches!(err, ServiceError::InvalidConfig(_)), "got {err:?}");
 
-    // Nonexistent group should fail with InvalidConfig
     let mut cfg_bad_group = make_config("bad_group", "sh", vec!["-c", "exit 0"], "no", "50ms", 0);
     cfg_bad_group.process.group = Some("definitely_nonexistent_group_xyz_123".to_string());
     let mut pm_bad_group = ProcessManager::new(cfg_bad_group).unwrap().with_log_dir(&tmp);
@@ -369,11 +389,11 @@ restart:
 #[test]
 fn test_list_colors_service_names_and_sanitizes_multiline_command() {
     let _guard = TEST_LOCK.lock().unwrap();
+    clear_process_data();
     let base = std::env::temp_dir().join("runit_rs_test_list_fmt");
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
 
-    // Inactive service (only in yaml dir, not started)
     let inactive_yaml = r#"
 version: 1
 service:
@@ -397,12 +417,10 @@ restart:
         std::env::set_var("RUNITRS_SERVICE_DIRS", &base);
     }
 
-    // Running service
     let cfg_run = make_config("svc_run", "sleep", vec!["30"], "no", "100ms", 0);
     let mut pm_run = ProcessManager::new(cfg_run).unwrap().with_log_dir(&base);
     pm_run.start().unwrap();
 
-    // Failed service
     let cfg_fail = make_config("svc_fail", "sh", vec!["-c", "exit 1"], "no", "50ms", 0);
     let mut pm_fail = ProcessManager::new(cfg_fail).unwrap().with_log_dir(&base);
     pm_fail.start().unwrap();
@@ -421,25 +439,30 @@ restart:
     let res = list_processes().unwrap();
     let lines: Vec<&str> = res.message.lines().collect();
 
-    // Header + 3 services = exactly 4 lines (no multiline command wrap)
     assert_eq!(lines.len(), 4, "unexpected list output:\n{}", res.message);
 
     let run_line = lines.iter().find(|l| l.contains("svc_run")).unwrap();
     let inactive_line = lines.iter().find(|l| l.contains("svc_inactive")).unwrap();
     let fail_line = lines.iter().find(|l| l.contains("svc_fail")).unwrap();
 
-    assert!(run_line.starts_with("\x1b[1;32msvc_run\x1b[0m"), "running service should be green: {run_line:?}");
-    assert!(inactive_line.starts_with("svc_inactive "), "inactive service should be normal color: {inactive_line:?}");
-    assert!(fail_line.starts_with("\x1b[1;31msvc_fail\x1b[0m"), "failed service should be red: {fail_line:?}");
-    assert!(inactive_line.contains("/bin/sh -c echo line1 echo line2"), "multiline command should collapse to single line: {inactive_line:?}");
+    assert!(
+        run_line.starts_with("\x1b[1;32msvc_run\x1b[0m"),
+        "running service should be green: {run_line:?}"
+    );
+    assert!(
+        inactive_line.starts_with("svc_inactive "),
+        "inactive service should be normal color: {inactive_line:?}"
+    );
+    assert!(
+        fail_line.starts_with("\x1b[1;31msvc_fail\x1b[0m"),
+        "failed service should be red: {fail_line:?}"
+    );
+    assert!(
+        inactive_line.contains("/bin/sh -c echo line1 echo line2"),
+        "multiline command should collapse to single line: {inactive_line:?}"
+    );
 
-    {
-        let mut data = PROCESS_DATA.lock().unwrap();
-        if let Some(mut pm) = data.remove("svc_run") {
-            let _ = pm.stop();
-        }
-        data.remove("svc_fail");
-    }
+    clear_process_data();
     unsafe {
         std::env::remove_var("RUNITRS_SERVICE_DIRS");
     }
@@ -453,7 +476,591 @@ fn test_truncate_ansi_line_preserves_escapes_and_clips_width() {
     assert!(clipped.ends_with("...\x1b[0m"), "got: {clipped:?}");
     assert!(clipped.starts_with("\x1b[1;32msvc_run\x1b[0m"));
 
-    // Short line is returned untouched
     let short = "\x1b[1;31mfail\x1b[0m   -";
     assert_eq!(truncate_ansi_line(short, 40), short);
+}
+
+// ============================================================================
+// Tahap 1 Feature Tests
+// ============================================================================
+
+#[test]
+fn test_oneshot_service_with_and_without_remain_after_exit() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let tmp = std::env::temp_dir().join("runit_rs_test_oneshot");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let marker = tmp.join("oneshot_ran.txt");
+
+    // 1. Oneshot with remain_after_exit = true
+    let mut cfg = make_config(
+        "oneshot_remain",
+        "sh",
+        vec!["-c", &format!("echo ok > {}", marker.display())],
+        "no",
+        "1s",
+        0,
+    );
+    cfg.service.service_type = ServiceType::Oneshot;
+    cfg.service.remain_after_exit = Some(true);
+
+    let mut pm = ProcessManager::new(cfg).unwrap().with_log_dir(&tmp);
+    pm.start().unwrap();
+    assert_eq!(*pm.state(), ServiceState::ActiveExited);
+    assert!(pm.is_active());
+    assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), "ok");
+
+    pm.stop().unwrap();
+    assert_eq!(*pm.state(), ServiceState::Stopped);
+
+    // 2. Oneshot with remain_after_exit = false (default)
+    let mut cfg2 = make_config("oneshot_plain", "sh", vec!["-c", "exit 0"], "no", "1s", 0);
+    cfg2.service.service_type = ServiceType::Oneshot;
+    let mut pm2 = ProcessManager::new(cfg2).unwrap().with_log_dir(&tmp);
+    pm2.start().unwrap();
+    assert_eq!(*pm2.state(), ServiceState::Stopped);
+
+    // 3. Failing oneshot returns error and sets Failed state
+    let mut cfg3 = make_config("oneshot_fail", "sh", vec!["-c", "exit 42"], "no", "1s", 0);
+    cfg3.service.service_type = ServiceType::Oneshot;
+    let mut pm3 = ProcessManager::new(cfg3).unwrap().with_log_dir(&tmp);
+    assert!(pm3.start().is_err());
+    assert!(matches!(pm3.state(), ServiceState::Failed(_)));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn test_forking_service_with_pid_file_tracking_and_stop() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let tmp = std::env::temp_dir().join("runit_rs_test_forking");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let pid_file = tmp.join("daemon.pid");
+
+    let script = format!(
+        "nohup sleep 30 >/dev/null 2>&1 & echo $! > '{}'; exit 0",
+        pid_file.display()
+    );
+    let mut cfg = make_config("forking_svc", "sh", vec!["-c", &script], "no", "100ms", 0);
+    cfg.service.service_type = ServiceType::Forking;
+    cfg.service.pid_file = Some(pid_file.to_string_lossy().to_string());
+
+    let mut pm = ProcessManager::new(cfg).unwrap().with_log_dir(&tmp);
+    pm.start().unwrap();
+    let pid = pm.id().expect("forking daemon should have tracked pid");
+    assert!(matches!(pm.state(), ServiceState::Running { pid: p } if *p == pid));
+    assert!(pm.is_running());
+
+    // Stop should terminate the forked daemon and clean up pid file
+    pm.stop().unwrap();
+    assert_eq!(*pm.state(), ServiceState::Stopped);
+    assert!(!pm.is_running());
+    assert!(!pid_file.exists(), "stale pid file should be cleaned up on stop");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn test_exec_start_pre_post_stop_and_reload() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    clear_process_data();
+    let tmp = std::env::temp_dir().join("runit_rs_test_hooks");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let trace = tmp.join("trace.log");
+
+    // Failing exec_start_pre aborts start unless ignore_failure=true
+    let mut cfg_fail = make_config("pre_fail", "sleep", vec!["10"], "no", "1s", 0);
+    cfg_fail.process.exec_start_pre.push(ExecCommand {
+        command: "sh".to_string(),
+        args: vec!["-c".to_string(), "exit 1".to_string()],
+        ignore_failure: false,
+        run_as_root: false,
+    });
+    let mut pm_fail = ProcessManager::new(cfg_fail).unwrap().with_log_dir(&tmp);
+    assert!(pm_fail.start().is_err());
+    assert!(matches!(pm_fail.state(), ServiceState::Failed(_)));
+
+    // Full hook chain: ignore_failure pre, normal pre, post, reload (with MAINPID), stop
+    let mut cfg = make_config("hooks_svc", "sleep", vec!["30"], "no", "1s", 0);
+    cfg.process.exec_start_pre = vec![
+        ExecCommand {
+            command: "sh".to_string(),
+            args: vec!["-c".to_string(), "exit 1".to_string()],
+            ignore_failure: true,
+            run_as_root: false,
+        },
+        ExecCommand {
+            command: "sh".to_string(),
+            args: vec!["-c".to_string(), format!("echo pre >> '{}'", trace.display())],
+            ignore_failure: false,
+            run_as_root: false,
+        },
+    ];
+    cfg.process.exec_start_post = vec![ExecCommand {
+        command: "sh".to_string(),
+        args: vec![
+            "-c".to_string(),
+            format!("echo post:$MAINPID >> '{}'", trace.display()),
+        ],
+        ignore_failure: false,
+        run_as_root: false,
+    }];
+    cfg.process.exec_reload = Some(ExecCommand {
+        command: "sh".to_string(),
+        args: vec![
+            "-c".to_string(),
+            format!("echo reload:$MAINPID >> '{}'", trace.display()),
+        ],
+        ignore_failure: false,
+        run_as_root: false,
+    });
+    cfg.process.exec_stop = Some(ExecCommand {
+        command: "sh".to_string(),
+        args: vec![
+            "-c".to_string(),
+            format!("echo stop:$MAINPID >> '{}'", trace.display()),
+        ],
+        ignore_failure: false,
+        run_as_root: false,
+    });
+
+    let mut pm = ProcessManager::new(cfg).unwrap().with_log_dir(&tmp);
+    pm.start().unwrap();
+    let pid = pm.id().unwrap();
+
+    // Test reload via reload_process IPC handler as well
+    {
+        let mut data = PROCESS_DATA.lock().unwrap();
+        data.insert("hooks_svc".to_string(), pm);
+    }
+    let reload_res = reload_process("hooks_svc".to_string()).unwrap();
+    assert!(reload_res.status, "reload failed: {}", reload_res.message);
+
+    {
+        let mut data = PROCESS_DATA.lock().unwrap();
+        let mut pm = data.remove("hooks_svc").unwrap();
+        pm.stop().unwrap();
+    }
+
+    let content = std::fs::read_to_string(&trace).unwrap();
+    let lines: Vec<&str> = content.lines().collect();
+    assert_eq!(
+        lines,
+        vec![
+            "pre".to_string(),
+            format!("post:{pid}"),
+            format!("reload:{pid}"),
+            format!("stop:{pid}"),
+        ]
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn test_environment_file_and_var_expansion() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let tmp = std::env::temp_dir().join("runit_rs_test_envfile");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let env_file = tmp.join("service.env");
+    std::fs::write(
+        &env_file,
+        "# comment line\nexport GREETING=\"hello world\"\nEXTRA_ARGS='--flag1 value1'\nPORT=8080\n",
+    )
+    .unwrap();
+    let out_file = tmp.join("env_out.txt");
+
+    // 1. Optional missing file prefixed with '-' is ignored; env vars are loaded
+    let mut cfg = make_config(
+        "env_shell_svc",
+        "sh",
+        vec![
+            "-c",
+            &format!(
+                "printf '%s|%s' \"$GREETING\" \"$PORT\" > '{}'",
+                out_file.display()
+            ),
+        ],
+        "no",
+        "1s",
+        0,
+    );
+    cfg.service.service_type = ServiceType::Oneshot;
+    cfg.process.environment_file = vec![
+        format!("-{}", tmp.join("nonexistent.env").display()),
+        env_file.to_string_lossy().to_string(),
+    ];
+    cfg.process.environment = vec!["PORT=9090".to_string()]; // overrides env_file
+
+    let mut pm = ProcessManager::new(cfg).unwrap().with_log_dir(&tmp);
+    pm.start().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&out_file).unwrap(),
+        "hello world|9090"
+    );
+
+    // 2. Non-shell binary expands $EXTRA_ARGS and ${PORT} directly
+    let mut cfg2 = make_config(
+        "env_direct_svc",
+        "/bin/echo",
+        vec!["$EXTRA_ARGS", "port=${PORT}", "$UNSET_OPTIONAL"],
+        "no",
+        "1s",
+        0,
+    );
+    cfg2.service.service_type = ServiceType::Oneshot;
+    cfg2.process.environment_file = vec![env_file.to_string_lossy().to_string()];
+    let mut pm2 = ProcessManager::new(cfg2).unwrap().with_log_dir(&tmp);
+    pm2.start().unwrap();
+    let log_content = std::fs::read_to_string(pm2.log_path()).unwrap();
+    assert!(
+        log_content.contains("--flag1 value1 port=8080"),
+        "unexpected expanded log: {log_content:?}"
+    );
+    assert!(!log_content.contains("UNSET_OPTIONAL"));
+
+    // 3. Required missing environment_file fails start
+    let mut cfg3 = make_config("env_missing_req", "/bin/true", vec![], "no", "1s", 0);
+    cfg3.service.service_type = ServiceType::Oneshot;
+    cfg3.process.environment_file = vec![tmp.join("must_exist.env").to_string_lossy().to_string()];
+    let mut pm3 = ProcessManager::new(cfg3).unwrap().with_log_dir(&tmp);
+    assert!(pm3.start().is_err());
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn test_runtime_directory_and_limits_applied() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let tmp = std::env::temp_dir().join("runit_rs_test_rt_limits");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let rt_dir = tmp.join("run_sub/app");
+    let limit_out = tmp.join("nofile.txt");
+
+    let mut cfg = make_config(
+        "rt_limits_svc",
+        "sh",
+        vec!["-c", &format!("ulimit -n > '{}'", limit_out.display())],
+        "no",
+        "1s",
+        0,
+    );
+    cfg.service.service_type = ServiceType::Oneshot;
+    cfg.process.runtime_directory = vec![RuntimeDirectoryConfig {
+        path: rt_dir.to_string_lossy().to_string(),
+        mode: Some("0750".to_string()),
+        user: None,
+        group: None,
+    }];
+    cfg.process.limits = Some(LimitsConfig {
+        nofile: Some(LimitValue::Value(512)),
+        ..Default::default()
+    });
+
+    let mut pm = ProcessManager::new(cfg).unwrap().with_log_dir(&tmp);
+    pm.start().unwrap();
+
+    assert!(rt_dir.is_dir(), "runtime directory should be created");
+    let mode = std::fs::metadata(&rt_dir).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o750, "expected mode 0750, got {:o}", mode);
+
+    let applied_nofile: u64 = std::fs::read_to_string(&limit_out)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert_eq!(applied_nofile, 512);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn test_initgroups_resolves_supplementary_groups() {
+    // Current user should resolve at least their primary gid and any supplementary groups
+    let uid = unsafe { libc::getuid() };
+    let gid = unsafe { libc::getgid() };
+    let user = std::env::var("USER").unwrap_or_else(|_| "root".to_string());
+    if uid != 0 || user == "root" {
+        let groups = lookup_supplementary_groups(&user, gid).unwrap();
+        assert!(
+            groups.contains(&gid),
+            "expected primary gid {gid} in {groups:?}"
+        );
+    }
+}
+
+#[test]
+fn test_template_instantiation_and_symlink() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    clear_process_data();
+    let base = std::env::temp_dir().join("runit_rs_test_templates");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+
+    let out_file = base.join("instance_out.txt");
+    let template_yaml = format!(
+        r#"version: 1
+service:
+  name: worker@
+  type: oneshot
+  startup: true
+process:
+  command: sh
+  args:
+    - -c
+    - "echo '%p|%i|%I|%n|%%' > '{}'"
+restart:
+  policy: no
+  delay: 1s
+  max_retries: 0
+"#,
+        out_file.display()
+    );
+    let tpl_path = base.join("worker@.yaml");
+    std::fs::write(&tpl_path, &template_yaml).unwrap();
+
+    unsafe {
+        std::env::set_var("RUNITRS_SERVICE_DIRS", &base);
+        std::env::set_var("RUNITRS_LOG_DIR", &base);
+    }
+
+    // 1. Raw template is NOT auto-started by load_service even if startup: true
+    load_service().unwrap();
+    {
+        let data = PROCESS_DATA.lock().unwrap();
+        assert!(
+            !data.contains_key("worker@"),
+            "template must not be auto-started"
+        );
+    }
+
+    // 2. Dynamic start of worker@17-main expands %i, %I, %n, %p, %%
+    let res = start_with_name("worker@17-main".to_string()).unwrap();
+    assert!(res.status, "start instance failed: {}", res.message);
+    assert_eq!(
+        std::fs::read_to_string(&out_file).unwrap().trim(),
+        "worker|17-main|17/main|worker@17-main|%"
+    );
+
+    // 3. Symlink worker@auto-1.yaml -> worker@.yaml IS instantiated and auto-started
+    clear_process_data();
+    let _ = std::fs::remove_file(&out_file);
+    std::os::unix::fs::symlink(&tpl_path, base.join("worker@auto-1.yaml")).unwrap();
+    load_service().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&out_file).unwrap().trim(),
+        "worker|auto-1|auto/1|worker@auto-1|%"
+    );
+
+    clear_process_data();
+    unsafe {
+        std::env::remove_var("RUNITRS_SERVICE_DIRS");
+        std::env::remove_var("RUNITRS_LOG_DIR");
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_readiness_path_tcp_command_and_after_ordering() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    clear_process_data();
+    let base = std::env::temp_dir().join("runit_rs_test_readiness");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+
+    // 1. Readiness path + after ordering: service B runs AFTER service A creates ready file
+    let ready_file = base.join("a.ready");
+    let b_saw_ready = base.join("b_ok.txt");
+
+    let svc_a = format!(
+        r#"version: 1
+service:
+  name: svc_a
+  startup: true
+  readiness:
+    path: "{}"
+    timeout: 5s
+    interval: 50ms
+process:
+  command: sh
+  args:
+    - -c
+    - "sleep 0.25; touch '{}'; sleep 30"
+restart:
+  policy: no
+  delay: 1s
+  max_retries: 0
+"#,
+        ready_file.display(),
+        ready_file.display()
+    );
+    let svc_b = format!(
+        r#"version: 1
+service:
+  name: svc_b
+  type: oneshot
+  startup: true
+  after:
+    - svc_a
+process:
+  command: sh
+  args:
+    - -c
+    - "test -f '{}' && echo ready_seen > '{}'"
+restart:
+  policy: no
+  delay: 1s
+  max_retries: 0
+"#,
+        ready_file.display(),
+        b_saw_ready.display()
+    );
+    let svc_manual = r#"version: 1
+service:
+  name: svc_manual
+  startup: false
+process:
+  command: /bin/true
+restart:
+  policy: no
+  delay: 1s
+  max_retries: 0
+"#;
+    std::fs::write(base.join("svc_a.yaml"), svc_a).unwrap();
+    std::fs::write(base.join("svc_b.yaml"), svc_b).unwrap();
+    std::fs::write(base.join("svc_manual.yaml"), svc_manual).unwrap();
+
+    unsafe {
+        std::env::set_var("RUNITRS_SERVICE_DIRS", &base);
+        std::env::set_var("RUNITRS_LOG_DIR", &base);
+    }
+
+    load_service().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&b_saw_ready).unwrap().trim(),
+        "ready_seen"
+    );
+    {
+        let data = PROCESS_DATA.lock().unwrap();
+        assert!(
+            !data.contains_key("svc_manual"),
+            "startup: false service must not be started by load_service"
+        );
+    }
+
+    // 2. TCP readiness check against local listener
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut cfg_tcp = make_config("tcp_ready", "sleep", vec!["10"], "no", "1s", 0);
+    cfg_tcp.service.readiness = Some(ReadinessConfig {
+        tcp: Some(addr.to_string()),
+        path: None,
+        command: None,
+        timeout: "2s".to_string(),
+        interval: "50ms".to_string(),
+    });
+    let mut pm_tcp = ProcessManager::new(cfg_tcp).unwrap().with_log_dir(&base);
+    pm_tcp.start().unwrap();
+    pm_tcp.stop().unwrap();
+    drop(listener);
+
+    // 3. Readiness fails fast when process crashes
+    let mut cfg_crash = make_config("crash_ready", "sh", vec!["-c", "exit 1"], "no", "1s", 0);
+    cfg_crash.service.readiness = Some(ReadinessConfig {
+        tcp: None,
+        path: Some(base.join("never_created").to_string_lossy().to_string()),
+        command: None,
+        timeout: "5s".to_string(),
+        interval: "50ms".to_string(),
+    });
+    let start_t = Instant::now();
+    let mut pm_crash = ProcessManager::new(cfg_crash).unwrap().with_log_dir(&base);
+    assert!(pm_crash.start().is_err());
+    assert!(
+        start_t.elapsed() < Duration::from_secs(2),
+        "readiness should fail fast when process exits"
+    );
+
+    clear_process_data();
+    unsafe {
+        std::env::remove_var("RUNITRS_SERVICE_DIRS");
+        std::env::remove_var("RUNITRS_LOG_DIR");
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_start_on_dead_service_in_process_data_restarts_it() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    clear_process_data();
+    let base = std::env::temp_dir().join("runit_rs_test_restart_dead");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+
+    let svc_yaml = r#"version: 1
+service:
+  name: flaky_svc
+  startup: false
+process:
+  command: sleep
+  args: ["30"]
+restart:
+  policy: no
+  delay: 1s
+  max_retries: 0
+"#;
+    std::fs::write(base.join("flaky_svc.yaml"), svc_yaml).unwrap();
+
+    unsafe {
+        std::env::set_var("RUNITRS_SERVICE_DIRS", &base);
+        std::env::set_var("RUNITRS_LOG_DIR", &base);
+    }
+
+    // Start once
+    let res1 = start_with_name("flaky_svc".to_string()).unwrap();
+    assert!(res1.status);
+    let pid1 = {
+        let data = PROCESS_DATA.lock().unwrap();
+        data.get("flaky_svc").unwrap().id().unwrap()
+    };
+
+    // Kill the process externally so it dies while still remaining in PROCESS_DATA
+    unsafe {
+        libc::kill(pid1 as libc::pid_t, libc::SIGKILL);
+    }
+    let died = wait_until(Duration::from_secs(3), || {
+        supervise_and_reap();
+        let data = PROCESS_DATA.lock().unwrap();
+        matches!(
+            data.get("flaky_svc").map(|p| p.state()),
+            Some(ServiceState::Failed(_))
+        )
+    });
+    assert!(died, "service should be Failed in PROCESS_DATA");
+
+    // Calling start_with_name again MUST actually start a new process (fixing Audit #4!)
+    let res2 = start_with_name("flaky_svc".to_string()).unwrap();
+    assert!(res2.status);
+    let pid2 = {
+        let data = PROCESS_DATA.lock().unwrap();
+        data.get("flaky_svc").unwrap().id().expect("expected new PID")
+    };
+    assert_ne!(pid1, pid2);
+
+    // Calling start_with_name while actually running should return an error
+    let res3 = start_with_name("flaky_svc".to_string());
+    assert!(res3.is_err(), "starting an already-running service should error");
+
+    clear_process_data();
+    unsafe {
+        std::env::remove_var("RUNITRS_SERVICE_DIRS");
+        std::env::remove_var("RUNITRS_LOG_DIR");
+    }
+    let _ = std::fs::remove_dir_all(&base);
 }

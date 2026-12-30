@@ -1,4 +1,4 @@
-use clap::{Subcommand};
+use clap::Subcommand;
 
 #[derive(Subcommand)]
 pub enum Commands {
@@ -12,6 +12,10 @@ pub enum Commands {
     },
     /// Restart one service or more
     Restart {
+        units: Vec<String>,
+    },
+    /// Reload one service or more
+    Reload {
         units: Vec<String>,
     },
     /// Check status service or more

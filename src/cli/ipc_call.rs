@@ -1,10 +1,10 @@
 use std::os::unix::net::UnixStream;
 use std::io::prelude::*;
-use crate::global::SOCKET_PATH;
+use crate::global::socket_path;
 use crate::r#struct::sock::SocketReturn;
 
 pub fn socket_ipc(data : &[u8]) -> Result<SocketReturn, Box<dyn std::error::Error>> {  
-    let mut stream = UnixStream::connect(SOCKET_PATH)?;
+    let mut stream = UnixStream::connect(socket_path())?;
     stream.write_all(data)?;
     stream.shutdown(std::net::Shutdown::Write)?;
     let mut response = String::new();

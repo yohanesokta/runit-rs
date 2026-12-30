@@ -43,7 +43,9 @@ fn format_cmd(command: &str, args: &[String]) -> String {
 
 fn colorize_service_name(name: &str, state: &ServiceState) -> String {
     match state {
-        ServiceState::Running { .. } => format!("\x1b[1;32m{}\x1b[0m", name),
+        ServiceState::Running { .. } | ServiceState::ActiveExited => {
+            format!("\x1b[1;32m{}\x1b[0m", name)
+        }
         ServiceState::Failed(_) => format!("\x1b[1;31m{}\x1b[0m", name),
         ServiceState::Restarting { .. } => format!("\x1b[1;33m{}\x1b[0m", name),
         ServiceState::Inactive | ServiceState::Stopped => name.to_string(),
@@ -73,6 +75,7 @@ pub fn list_processes() -> Result<SocketReturn, Box<dyn std::error::Error>> {
 
             let (status_plain, color) = match &st.state {
                 ServiceState::Running { .. } => ("active (running)".to_string(), "\x1b[1;32m"),
+                ServiceState::ActiveExited => ("active (exited)".to_string(), "\x1b[1;32m"),
                 ServiceState::Restarting { attempt } => {
                     (format!("restarting (#{attempt})"), "\x1b[1;33m")
                 }
@@ -92,12 +95,19 @@ pub fn list_processes() -> Result<SocketReturn, Box<dyn std::error::Error>> {
                 pid,
                 status_colored: format!("{}{}\x1b[0m", color, status_plain),
                 status_plain,
-                uptime: st.uptime.map(format_uptime).unwrap_or_else(|| "-".to_string()),
+                uptime: st
+                    .uptime
+                    .map(format_uptime)
+                    .unwrap_or_else(|| "-".to_string()),
                 retries: st.retries.to_string(),
                 command: format_cmd(&cfg.process.command, &cfg.process.args),
             });
         } else if let Some(cfg) = yaml_configs.get(&name) {
-            let status_plain = "inactive".to_string();
+            let status_plain = if cfg.is_template() {
+                "template".to_string()
+            } else {
+                "inactive".to_string()
+            };
             let service_plain = cfg.service.name.clone();
             rows.push(Row {
                 service_colored: service_plain.clone(),
@@ -139,7 +149,14 @@ pub fn list_processes() -> Result<SocketReturn, Box<dyn std::error::Error>> {
         let status_pad = " ".repeat(w_status.saturating_sub(r.status_plain.chars().count()));
         lines.push(format!(
             "{}{}   {:<w_pid$}   {}{}   {:<w_uptime$}   {:<w_retries$}   {}",
-            r.service_colored, service_pad, r.pid, r.status_colored, status_pad, r.uptime, r.retries, r.command
+            r.service_colored,
+            service_pad,
+            r.pid,
+            r.status_colored,
+            status_pad,
+            r.uptime,
+            r.retries,
+            r.command
         ));
     }
 

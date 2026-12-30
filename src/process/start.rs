@@ -1,12 +1,25 @@
+use std::collections::HashSet;
 use std::{fs, path::PathBuf};
+
 use crate::{
-    global::{service_dirs, PROCESS_DATA},
-    process::{loader::load_config_entry_by_name, manager::ProcessManager},
+    global::{PROCESS_DATA, service_dirs},
+    process::{
+        loader::load_config_entry_by_name,
+        manager::{ProcessManager, ServiceError},
+    },
     r#struct::{config::Config, sock::SocketReturn},
 };
 
 pub fn start_with_name(processname: String) -> Result<SocketReturn, Box<dyn std::error::Error>> {
-    let entry = load_config_entry_by_name(&processname).ok_or_else(|| {
+    let mut visited = HashSet::new();
+    start_with_name_inner(&processname, &mut visited)
+}
+
+fn start_with_name_inner(
+    processname: &str,
+    visited: &mut HashSet<String>,
+) -> Result<SocketReturn, Box<dyn std::error::Error>> {
+    let entry = load_config_entry_by_name(processname).ok_or_else(|| {
         let msg = format!(
             "Config file for '{}' not found in {:?}",
             processname,
@@ -16,7 +29,42 @@ pub fn start_with_name(processname: String) -> Result<SocketReturn, Box<dyn std:
         std::io::Error::new(std::io::ErrorKind::NotFound, msg)
     })?;
 
+    if entry.config.is_template() {
+        let msg = format!(
+            "'{}' is a template service; start an instance instead (e.g. {}<instance>)",
+            entry.config.service.name, entry.config.service.name
+        );
+        return Ok(SocketReturn {
+            status: false,
+            message: msg,
+            log_path: None,
+        });
+    }
+
     let process_name = entry.config.service.name.clone();
+    if !visited.insert(process_name.clone()) {
+        return Err(Box::new(ServiceError::InvalidConfig(format!(
+            "circular requires dependency involving '{process_name}'"
+        ))));
+    }
+
+    // Start required dependencies first if not already active.
+    for req in &entry.config.service.requires {
+        let already_active = {
+            let mut data = PROCESS_DATA.lock().unwrap();
+            data.get_mut(req).is_some_and(|p| p.is_active())
+        };
+        if !already_active {
+            let dep_res = start_with_name_inner(req, visited)?;
+            if !dep_res.status {
+                return Err(Box::new(ServiceError::ExecFailed(format!(
+                    "required dependency '{req}' failed to start: {}",
+                    dep_res.message
+                ))));
+            }
+        }
+    }
+
     start_yaml_with_path(entry.config, Some(entry.path))?;
 
     let (pid_str, log_path_str) = {
@@ -60,13 +108,22 @@ pub fn start_yaml_with_path(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut data = PROCESS_DATA.lock().unwrap();
     let process_name = process_data.service.name.to_string();
-    if !data.contains_key(&process_name) {
-        let mut process = ProcessManager::new(process_data)?;
-        if let Some(path) = config_path {
-            process = process.with_config_path(path);
+
+    if let Some(existing) = data.get_mut(&process_name) {
+        if existing.is_active() {
+            return Err(Box::new(ServiceError::AlreadyRunning(
+                existing.id().unwrap_or(0),
+            )));
         }
-        process.start()?;
-        data.insert(process_name, process);
+        // Existing entry is dead/stopped/failed: replace with freshly loaded config and start it.
     }
+
+    let mut process = ProcessManager::new(process_data)?;
+    if let Some(path) = config_path {
+        process = process.with_config_path(path);
+    }
+    let start_res = process.start();
+    data.insert(process_name, process);
+    start_res?;
     Ok(())
 }

@@ -6,7 +6,7 @@ use crate::process::manager::ProcessManager;
 
 pub static PROCESS_DATA: LazyLock<Mutex<HashMap<String, ProcessManager>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-pub static PROCESS_STACK : Vec<ProcessManager> = Vec::new();
+pub static PROCESS_STACK: Vec<ProcessManager> = Vec::new();
 
 #[cfg(debug_assertions)]
 pub const SERVICE_PATH: &str = "./services";
@@ -21,6 +21,21 @@ pub const LOG_PATH: &str = "./log";
 pub const LOG_PATH: &str = "/var/log/runitrs";
 
 pub const SOCKET_PATH: &str = "/dev/shm/runitrs.sock";
+
+pub fn socket_path() -> String {
+    std::env::var("RUNITRS_SOCKET_PATH")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| SOCKET_PATH.to_string())
+}
+
+pub fn log_dir() -> PathBuf {
+    std::env::var("RUNITRS_LOG_DIR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(LOG_PATH))
+}
 
 /// Returns the ordered list of directories searched for service YAML files.
 ///

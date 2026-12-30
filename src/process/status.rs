@@ -5,8 +5,14 @@ use std::time::Duration;
 
 use crate::{
     global::{LOG_PATH, PROCESS_DATA, SERVICE_PATH},
-    process::{loader::load_config_entry_by_name, manager::ServiceState},
-    r#struct::{config::Config, sock::SocketReturn},
+    process::{
+        loader::load_config_entry_by_name,
+        manager::{ServiceState, sanitize_log_name},
+    },
+    r#struct::{
+        config::{Config, ServiceType},
+        sock::SocketReturn,
+    },
 };
 
 pub(crate) fn format_uptime(d: Duration) -> String {
@@ -47,7 +53,7 @@ fn build_status_message(
     log_path: &str,
 ) -> (bool, String) {
     let (bullet, name_colored, state_colored, is_active) = match state {
-        ServiceState::Running { .. } => (
+        ServiceState::Running { .. } | ServiceState::ActiveExited => (
             "\x1b[1;32m●\x1b[0m",
             format!("\x1b[1;32m{}.yaml\x1b[0m", name),
             format!("\x1b[1;32m{}\x1b[0m", state),
@@ -73,7 +79,9 @@ fn build_status_message(
         ),
     };
 
-    let loaded_state = if cfg.service.startup {
+    let loaded_state = if cfg.is_template() {
+        "\x1b[2mtemplate\x1b[0m"
+    } else if cfg.service.startup {
         "\x1b[32mstartup\x1b[0m"
     } else {
         "\x1b[2mmanual\x1b[0m"
@@ -93,8 +101,21 @@ fn build_status_message(
         format!("     Active: {}", active_line),
     ];
 
+    if cfg.service.service_type != ServiceType::Simple {
+        let type_str = match cfg.service.service_type {
+            ServiceType::Simple => "simple",
+            ServiceType::Oneshot => "oneshot",
+            ServiceType::Forking => "forking",
+        };
+        lines.push(format!("       Type: {}", type_str));
+    }
+
     if let Some(pid) = pid {
         lines.push(format!("   Main PID: {} ({})", pid, cfg.process.command));
+    }
+
+    if let Some(pid_file) = &cfg.service.pid_file {
+        lines.push(format!("    PIDFile: {}", pid_file));
     }
 
     let raw_cmd = if cfg.process.args.is_empty() {
@@ -125,6 +146,13 @@ fn build_status_message(
 
     if !cfg.process.environment.is_empty() {
         lines.push(format!("        Env: {}", cfg.process.environment.join(", ")));
+    }
+
+    if !cfg.process.environment_file.is_empty() {
+        lines.push(format!(
+            "    EnvFile: {}",
+            cfg.process.environment_file.join(", ")
+        ));
     }
 
     lines.push(format!("        Log: {}", log_path));
@@ -163,7 +191,8 @@ pub fn status(processname: String) -> Result<SocketReturn, Box<dyn std::error::E
 
     if let Some(entry) = load_config_entry_by_name(&processname) {
         let cfg = &entry.config;
-        let raw_log_path = PathBuf::from(format!("{}/process_{}.log", LOG_PATH, cfg.service.name));
+        let safe = sanitize_log_name(&cfg.service.name);
+        let raw_log_path = PathBuf::from(LOG_PATH).join(format!("process_{safe}.log"));
         let resolved_log_path = resolve_log_path(raw_log_path);
         let state = ServiceState::Inactive;
         let (is_active, message) = build_status_message(
