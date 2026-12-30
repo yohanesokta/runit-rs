@@ -15,8 +15,8 @@ pub struct ServiceConfig {
     pub name: String,
     #[serde(default)]
     pub startup: bool,
+    #[serde(default)]
     pub after: Vec<String>,
-
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -330,3 +330,36 @@ restart:
     }
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn test_service_after_field_default_and_list() {
+    let without_after = r#"
+version: 1
+service:
+  name: no_after
+process:
+  command: /bin/true
+restart:
+  policy: no
+  delay: 1s
+  max_retries: 0
+"#;
+    let cfg: Config = serde_yaml::from_str(without_after).unwrap();
+    assert!(cfg.service.after.is_empty());
+
+    let with_after = r#"
+version: 1
+service:
+  name: website
+  after:
+    - nginx
+process:
+  command: live-server
+restart:
+  policy: never
+  delay: 3s
+  max_retries: 5
+"#;
+    let cfg2: Config = serde_yaml::from_str(with_after).unwrap();
+    assert_eq!(cfg2.service.after, vec!["nginx"]);
+}
