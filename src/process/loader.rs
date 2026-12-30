@@ -117,8 +117,9 @@ pub fn load_service() -> Result<(), Box<dyn std::error::Error>> {
         if ready.is_empty() {
             for e in &waiting {
                 eprintln!(
-                    "Cannot start '{}', unmet dependencies in: {:?}",
-                    e.config.service.name, e.config.service.after
+                    "[\x1b[1;31mFAIL\x1b[0m] Cannot start '{}' (unmet dependencies: {})",
+                    e.config.service.name,
+                    e.config.service.after.join(", ")
                 );
             }
             break;
@@ -128,21 +129,21 @@ pub fn load_service() -> Result<(), Box<dyn std::error::Error>> {
 
         for entry in ready {
             let name = entry.config.service.name.clone();
-            println!("\n############ \nStarting : {}", name);
 
             match ProcessManager::new(entry.config) {
                 Ok(process) => {
                     let mut process = process.with_config_path(entry.path);
                     if let Err(e) = process.start() {
-                        eprintln!("Failed to start startup service '{}': {}", name, e);
+                        eprintln!("[\x1b[1;31mFAIL\x1b[0m] Failed to start {}: {}", name, e);
                         failed.insert(name.clone());
                     } else {
-                        println!("Started startup service: {}", name);
+                        println!("[\x1b[1;32mOK\x1b[0m]   Started {}", name);
                     }
                     data.insert(name, process);
                 }
                 Err(e) => {
-                    eprintln!("Failed to initialize service '{}': {}", name, e);
+                    eprintln!("[\x1b[1;31mFAIL\x1b[0m] Failed to initialize {}: {}", name, e);
+                    failed.insert(name);
                 }
             }
         }

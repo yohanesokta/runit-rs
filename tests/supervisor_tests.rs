@@ -5,8 +5,10 @@ use std::thread::sleep;
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 use clap::Parser;
+use runit_rs::cli::handlers::list::truncate_ansi_line;
 use runit_rs::cli::{Cli, Commands};
 use runit_rs::global::{service_dirs, PROCESS_DATA};
+use runit_rs::process::list::list_processes;
 use runit_rs::process::loader::{load_all_config_entries, load_config_entry_by_name};
 use runit_rs::process::manager::{ProcessManager, ServiceError, ServiceState};
 use runit_rs::process::unixsock::supervise_and_reap;
@@ -362,4 +364,96 @@ restart:
 "#;
     let cfg2: Config = serde_yaml::from_str(with_after).unwrap();
     assert_eq!(cfg2.service.after, vec!["nginx"]);
+}
+
+#[test]
+fn test_list_colors_service_names_and_sanitizes_multiline_command() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let base = std::env::temp_dir().join("runit_rs_test_list_fmt");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+
+    // Inactive service (only in yaml dir, not started)
+    let inactive_yaml = r#"
+version: 1
+service:
+  name: svc_inactive
+  startup: false
+process:
+  command: /bin/sh
+  args:
+    - -c
+    - |
+      echo line1
+      echo line2
+restart:
+  policy: no
+  delay: 1s
+  max_retries: 0
+"#;
+    std::fs::write(base.join("svc_inactive.yaml"), inactive_yaml).unwrap();
+
+    unsafe {
+        std::env::set_var("RUNITRS_SERVICE_DIRS", &base);
+    }
+
+    // Running service
+    let cfg_run = make_config("svc_run", "sleep", vec!["30"], "no", "100ms", 0);
+    let mut pm_run = ProcessManager::new(cfg_run).unwrap().with_log_dir(&base);
+    pm_run.start().unwrap();
+
+    // Failed service
+    let cfg_fail = make_config("svc_fail", "sh", vec!["-c", "exit 1"], "no", "50ms", 0);
+    let mut pm_fail = ProcessManager::new(cfg_fail).unwrap().with_log_dir(&base);
+    pm_fail.start().unwrap();
+    let reached_failed = wait_until(Duration::from_secs(3), || {
+        pm_fail.tick().unwrap();
+        matches!(pm_fail.state(), ServiceState::Failed(_))
+    });
+    assert!(reached_failed);
+
+    {
+        let mut data = PROCESS_DATA.lock().unwrap();
+        data.insert("svc_run".to_string(), pm_run);
+        data.insert("svc_fail".to_string(), pm_fail);
+    }
+
+    let res = list_processes().unwrap();
+    let lines: Vec<&str> = res.message.lines().collect();
+
+    // Header + 3 services = exactly 4 lines (no multiline command wrap)
+    assert_eq!(lines.len(), 4, "unexpected list output:\n{}", res.message);
+
+    let run_line = lines.iter().find(|l| l.contains("svc_run")).unwrap();
+    let inactive_line = lines.iter().find(|l| l.contains("svc_inactive")).unwrap();
+    let fail_line = lines.iter().find(|l| l.contains("svc_fail")).unwrap();
+
+    assert!(run_line.starts_with("\x1b[1;32msvc_run\x1b[0m"), "running service should be green: {run_line:?}");
+    assert!(inactive_line.starts_with("svc_inactive "), "inactive service should be normal color: {inactive_line:?}");
+    assert!(fail_line.starts_with("\x1b[1;31msvc_fail\x1b[0m"), "failed service should be red: {fail_line:?}");
+    assert!(inactive_line.contains("/bin/sh -c echo line1 echo line2"), "multiline command should collapse to single line: {inactive_line:?}");
+
+    {
+        let mut data = PROCESS_DATA.lock().unwrap();
+        if let Some(mut pm) = data.remove("svc_run") {
+            let _ = pm.stop();
+        }
+        data.remove("svc_fail");
+    }
+    unsafe {
+        std::env::remove_var("RUNITRS_SERVICE_DIRS");
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_truncate_ansi_line_preserves_escapes_and_clips_width() {
+    let line = "\x1b[1;32msvc_run\x1b[0m   1234   \x1b[1;32mactive (running)\x1b[0m   /usr/bin/very-long-command --with-many-flags";
+    let clipped = truncate_ansi_line(line, 40);
+    assert!(clipped.ends_with("...\x1b[0m"), "got: {clipped:?}");
+    assert!(clipped.starts_with("\x1b[1;32msvc_run\x1b[0m"));
+
+    // Short line is returned untouched
+    let short = "\x1b[1;31mfail\x1b[0m   -";
+    assert_eq!(truncate_ansi_line(short, 40), short);
 }

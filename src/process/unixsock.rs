@@ -59,9 +59,9 @@ async fn shutdown_all_services() {
     for (name, mut process) in processes {
         handles.push(tokio::task::spawn_blocking(move || {
             if let Err(e) = process.stop() {
-                eprintln!("Error stopping {}: {}", name, e);
+                eprintln!("[\x1b[1;31mFAIL\x1b[0m] Failed to stop {}: {}", name, e);
             } else {
-                println!("Stopped service {}", name);
+                println!("[\x1b[1;32mOK\x1b[0m]   Stopped {}", name);
             }
         }));
     }
@@ -90,7 +90,7 @@ pub async fn unixsock() -> std::io::Result<()> {
     let mut supervisor_interval = tokio::time::interval(SUPERVISOR_TICK_INTERVAL);
     supervisor_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-    println!("runitrs listening on unix socket: {}", SOCKET_PATH);
+    println!("[\x1b[1;32mOK\x1b[0m]   runitrsd listening on {}", SOCKET_PATH);
 
     loop {
         #[cfg(target_os = "linux")]

@@ -46,24 +46,28 @@ fn build_status_message(
     retries: u32,
     log_path: &str,
 ) -> (bool, String) {
-    let (bullet, state_colored, is_active) = match state {
+    let (bullet, name_colored, state_colored, is_active) = match state {
         ServiceState::Running { .. } => (
             "\x1b[1;32m●\x1b[0m",
+            format!("\x1b[1;32m{}.yaml\x1b[0m", name),
             format!("\x1b[1;32m{}\x1b[0m", state),
             true,
         ),
         ServiceState::Failed(_) => (
             "\x1b[1;31m×\x1b[0m",
+            format!("\x1b[1;31m{}.yaml\x1b[0m", name),
             format!("\x1b[1;31m{}\x1b[0m", state),
             false,
         ),
         ServiceState::Restarting { .. } => (
             "\x1b[1;33m●\x1b[0m",
+            format!("\x1b[1;33m{}.yaml\x1b[0m", name),
             format!("\x1b[1;33m{}\x1b[0m", state),
             false,
         ),
         _ => (
             "\x1b[2m○\x1b[0m",
+            format!("{}.yaml", name),
             format!("\x1b[2m{}\x1b[0m", state),
             false,
         ),
@@ -84,7 +88,7 @@ fn build_status_message(
     };
 
     let mut lines = vec![
-        format!("{} \x1b[1m{}.yaml\x1b[0m", bullet, name),
+        format!("{} {}", bullet, name_colored),
         format!("     Loaded: {} \x1b[2m({})\x1b[0m", loaded_state, service_file),
         format!("     Active: {}", active_line),
     ];
@@ -93,11 +97,12 @@ fn build_status_message(
         lines.push(format!("   Main PID: {} ({})", pid, cfg.process.command));
     }
 
-    let cmd_str = if cfg.process.args.is_empty() {
+    let raw_cmd = if cfg.process.args.is_empty() {
         cfg.process.command.clone()
     } else {
         format!("{} {}", cfg.process.command, cfg.process.args.join(" "))
     };
+    let cmd_str = raw_cmd.split_whitespace().collect::<Vec<_>>().join(" ");
 
     lines.push(format!("    Retries: {}", retries));
     lines.push(format!(

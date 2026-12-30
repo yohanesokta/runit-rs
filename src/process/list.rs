@@ -7,7 +7,8 @@ use crate::{
 };
 
 struct Row {
-    service: String,
+    service_plain: String,
+    service_colored: String,
     pid: String,
     status_plain: String,
     status_colored: String,
@@ -26,13 +27,27 @@ fn truncate(s: &str, max_len: usize) -> String {
     }
 }
 
+fn sanitize_single_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn format_cmd(command: &str, args: &[String]) -> String {
     let raw = if args.is_empty() {
         command.to_string()
     } else {
         format!("{} {}", command, args.join(" "))
     };
-    truncate(&raw, 40)
+    let clean = sanitize_single_line(&raw);
+    truncate(&clean, 40)
+}
+
+fn colorize_service_name(name: &str, state: &ServiceState) -> String {
+    match state {
+        ServiceState::Running { .. } => format!("\x1b[1;32m{}\x1b[0m", name),
+        ServiceState::Failed(_) => format!("\x1b[1;31m{}\x1b[0m", name),
+        ServiceState::Restarting { .. } => format!("\x1b[1;33m{}\x1b[0m", name),
+        ServiceState::Inactive | ServiceState::Stopped => name.to_string(),
+    }
 }
 
 pub fn list_processes() -> Result<SocketReturn, Box<dyn std::error::Error>> {
@@ -63,11 +78,17 @@ pub fn list_processes() -> Result<SocketReturn, Box<dyn std::error::Error>> {
                 }
                 ServiceState::Stopped => ("stopped".to_string(), "\x1b[2m"),
                 ServiceState::Inactive => ("inactive".to_string(), "\x1b[2m"),
-                ServiceState::Failed(why) => (truncate(&format!("failed ({why})"), 28), "\x1b[1;31m"),
+                ServiceState::Failed(why) => (
+                    truncate(&sanitize_single_line(&format!("failed ({why})")), 28),
+                    "\x1b[1;31m",
+                ),
             };
 
+            let service_colored = colorize_service_name(&st.name, &st.state);
+
             rows.push(Row {
-                service: st.name,
+                service_plain: st.name,
+                service_colored,
                 pid,
                 status_colored: format!("{}{}\x1b[0m", color, status_plain),
                 status_plain,
@@ -77,8 +98,10 @@ pub fn list_processes() -> Result<SocketReturn, Box<dyn std::error::Error>> {
             });
         } else if let Some(cfg) = yaml_configs.get(&name) {
             let status_plain = "inactive".to_string();
+            let service_plain = cfg.service.name.clone();
             rows.push(Row {
-                service: cfg.service.name.clone(),
+                service_colored: service_plain.clone(),
+                service_plain,
                 pid: "-".to_string(),
                 status_colored: format!("\x1b[2m{}\x1b[0m", status_plain),
                 status_plain,
@@ -89,9 +112,19 @@ pub fn list_processes() -> Result<SocketReturn, Box<dyn std::error::Error>> {
         }
     }
 
-    let w_service = rows.iter().map(|r| r.service.len()).max().unwrap_or(0).max(7);
+    let w_service = rows
+        .iter()
+        .map(|r| r.service_plain.chars().count())
+        .max()
+        .unwrap_or(0)
+        .max(7);
     let w_pid = rows.iter().map(|r| r.pid.len()).max().unwrap_or(0).max(3);
-    let w_status = rows.iter().map(|r| r.status_plain.len()).max().unwrap_or(0).max(6);
+    let w_status = rows
+        .iter()
+        .map(|r| r.status_plain.chars().count())
+        .max()
+        .unwrap_or(0)
+        .max(6);
     let w_uptime = rows.iter().map(|r| r.uptime.len()).max().unwrap_or(0).max(6);
     let w_retries = rows.iter().map(|r| r.retries.len()).max().unwrap_or(0).max(7);
 
@@ -102,10 +135,11 @@ pub fn list_processes() -> Result<SocketReturn, Box<dyn std::error::Error>> {
     ));
 
     for r in rows {
-        let status_pad = " ".repeat(w_status.saturating_sub(r.status_plain.len()));
+        let service_pad = " ".repeat(w_service.saturating_sub(r.service_plain.chars().count()));
+        let status_pad = " ".repeat(w_status.saturating_sub(r.status_plain.chars().count()));
         lines.push(format!(
-            "{:<w_service$}   {:<w_pid$}   {}{}   {:<w_uptime$}   {:<w_retries$}   {}",
-            r.service, r.pid, r.status_colored, status_pad, r.uptime, r.retries, r.command
+            "{}{}   {:<w_pid$}   {}{}   {:<w_uptime$}   {:<w_retries$}   {}",
+            r.service_colored, service_pad, r.pid, r.status_colored, status_pad, r.uptime, r.retries, r.command
         ));
     }
 
