@@ -1181,8 +1181,14 @@ fn apply_rlimits(limits: &LimitsConfig) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(all(unix, target_os = "linux", target_env = "gnu"))]
+type RlimitResource = libc::__rlimit_resource_t;
+
+#[cfg(all(unix, not(all(target_os = "linux", target_env = "gnu"))))]
+type RlimitResource = libc::c_int;
+
 #[cfg(unix)]
-fn set_single_rlimit(resource: libc::__rlimit_resource_t, value: &LimitValue) -> io::Result<()> {
+fn set_single_rlimit(resource: RlimitResource, value: &LimitValue) -> io::Result<()> {
     let (mut soft, mut hard) = match value {
         LimitValue::Infinity => (libc::RLIM_INFINITY, libc::RLIM_INFINITY),
         LimitValue::Value(v) => (*v as libc::rlim_t, *v as libc::rlim_t),
